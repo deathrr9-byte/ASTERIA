@@ -1,0 +1,1186 @@
+'use strict';
+
+const dns = require('dns');
+dns.setDefaultResultOrder('ipv4first');
+
+process.on('uncaughtException', (err) => {
+    console.error('⚠️ خطأ غير معالج (تم منع الانهيار):', err.message);
+});
+process.on('unhandledRejection', (reason, promise) => {
+    console.error('⚠️ وعد مرفوض غير معالج:', reason);
+});
+
+const express = require('express');
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+const baileysPkg = require('@whiskeysockets/baileys/package.json');
+const {
+    default: makeWASocket,
+    useMultiFileAuthState,
+    DisconnectReason,
+    Browsers,
+    delay,
+    fetchLatestWaWebVersion,
+    makeCacheableSignalKeyStore,
+    jidNormalizedUser,
+    downloadMediaMessage
+} = require('@whiskeysockets/baileys');
+const { Telegraf, Markup } = require('telegraf');
+const P = require('pino');
+const fs = require('fs');
+const path = require('path');
+
+console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
+
+// ===== إعدادات البوت =====
+const TG_TOKEN = process.env.TG_TOKEN || '9106220573:AAEGpTjC0-BLHglUDRrlM9pEopekBGSWQuk';
+const bot = new Telegraf(TG_TOKEN);
+
+const VITA_URL = process.env.VITA_URL || '';
+
+const SESSIONS_DIR = path.join(__dirname, 'sessions');
+const DATA_DIR = path.join(__dirname, 'data');
+const VITA_CACHE = path.join(__dirname, 'vita_cache.json');
+const TG_LINKS_FILE = path.join(DATA_DIR, 'tg_links.json');
+
+const MAX_USERS = 15;
+const DEV_PASSWORD = process.env.DEV_PASSWORD || '1q2w3e4r1q2w3e4r';
+const DEV_TIME_MS = 30 * 60 * 1000;
+const PAIRING_EXPIRE_MS = 2 * 60 * 1000;
+const PAIRING_CALL_TIMEOUT_MS = 25000;
+const MAX_RECONNECT_ATTEMPTS = 5;
+
+if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+
+const activeSockets = {};
+const startingSessions = {};
+const reconnectAttempts = {};
+const userDevMode = {};
+const permanentSettings = {};
+const pendingLinks = {};
+const pairingLocks = {};
+const tgUserLocks = {};
+const tgUserStates = {};
+
+const botStartTime = Date.now();
+
+function escapeMarkdown(text) {
+    if (!text) return '';
+    return String(text).replace(/([_*`\[])/g, '\\$1');
+}
+
+function readJsonFileSafe(filePath, fallback) {
+    if (!fs.existsSync(filePath)) return fallback;
+    try {
+        const raw = fs.readFileSync(filePath, 'utf8');
+        return JSON.parse(raw);
+    } catch (e) {
+        console.error(`❌ خطأ في قراءة/تحليل JSON (${path.basename(filePath)}):`, e.message);
+        return fallback;
+    }
+}
+
+function writeJsonFileSafe(filePath, data) {
+    try {
+        fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+        return true;
+    } catch (e) {
+        console.error(`❌ خطأ في كتابة JSON (${path.basename(filePath)}):`, e.message);
+        return false;
+    }
+}
+
+// ✅ ملاحظة: تم إزالة userRecords العام لأن كل جلسة يجب أن يكون لها سجلاتها الخاصة
+
+let tgLinks = readJsonFileSafe(TG_LINKS_FILE, {});
+function saveTgLinks() {
+    writeJsonFileSafe(TG_LINKS_FILE, tgLinks);
+}
+
+let cachedVitaFileId = null;
+const cachedVitaObj = readJsonFileSafe(VITA_CACHE, null);
+if (cachedVitaObj && cachedVitaObj.id) {
+    cachedVitaFileId = cachedVitaObj.id;
+}
+function saveVitaCache(id) {
+    writeJsonFileSafe(VITA_CACHE, { id });
+}
+
+function findImagePath(filename) {
+    const candidates = [
+        path.join(__dirname, filename),
+        path.join(process.cwd(), filename),
+        `/sdcard/MyBot/${filename}`,
+        `/storage/emulated/0/MyBot/${filename}`
+    ];
+    for (const p of candidates) {
+        if (fs.existsSync(p)) return p;
+    }
+    return null;
+}
+
+const MENU_PATH = findImagePath('image.jpg');
+const ZARF_PATH = findImagePath('zarf.jpg');
+const VITA_PATH =
+    findImagePath('VITA.jpg') ||
+    findImagePath('vita.jpg') ||
+    findImagePath('VITA.jpeg') ||
+    findImagePath('vita.jpeg') ||
+    ZARF_PATH;
+const STATS_PATH = findImagePath('stats.jpg');
+const HELP_PATH = findImagePath('help.jpg');
+
+const ZAKH = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*`;
+function formatMsg(text) {
+    return `${ZAKH}\n\n${text}\n\n${ZAKH}\n> 𝑽𝑬𝑵𝑨𝑹`;
+}
+function cleanNumber(id) {
+    return !id ? '' : id.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
+}
+
+function getBotUserData() {
+    return readJsonFileSafe(path.join(DATA_DIR, 'bot_users.json'), {});
+}
+function saveBotUserData(data) {
+    writeJsonFileSafe(path.join(DATA_DIR, 'bot_users.json'), data);
+}
+function getUserData(phone, type) {
+    return readJsonFileSafe(path.join(DATA_DIR, `${type}_${phone}.json`), []);
+}
+function saveUserData(phone, type, data) {
+    writeJsonFileSafe(path.join(DATA_DIR, `${type}_${phone}.json`), data);
+}
+
+function withTimeout(promise, ms, timeoutMessage) {
+    let timer;
+    const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
+async function closeSocketSafely(phone) {
+    const existingSock = activeSockets[phone];
+    if (existingSock) {
+        try {
+            existingSock.ev.removeAllListeners();
+            await existingSock.end(undefined);
+        } catch (e) {
+            console.error(`⚠️ خطأ أثناء إغلاق سوكيت +${phone}:`, e.message);
+        }
+        delete activeSockets[phone];
+    }
+}
+
+// ============================================================
+// ⚠️ أوامر الواتساب (لم يتم تغيير طريقة عمل أي أمر نهائياً)
+// ============================================================
+async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
+    if (startingSessions[targetPhone]) {
+        console.log(`⏳ جلسة +${targetPhone} قيد البدء بالفعل.`);
+        return;
+    }
+
+    if (Object.keys(activeSockets).length >= MAX_USERS && !activeSockets[targetPhone]) {
+        if (tgUserId) {
+            await bot.telegram
+                .sendMessage(tgUserId, `❌ عذراً، البوت وصل للحد الأقصى (${MAX_USERS})`)
+                .catch((e) => console.error('[TG Send Error]', e.message));
+        }
+        return;
+    }
+
+    startingSessions[targetPhone] = true;
+    const sessionPath = path.join(SESSIONS_DIR, `session_${targetPhone}`);
+
+    // ✅ سجلات خاصة بكل جلسة (معزولة تماماً عن باقي الجلسات)
+    const recordsPath = path.join(DATA_DIR, `records_${targetPhone}.json`);
+    let userRecords = readJsonFileSafe(recordsPath, { groupsZarof: [], kickedNumbers: [] });
+    const saveUserRecords = () => {
+        writeJsonFileSafe(recordsPath, userRecords);
+    };
+
+    if (!permanentSettings[targetPhone]) {
+        permanentSettings[targetPhone] = {
+            name: '',
+            desc: '',
+            mes: '',
+            videoBuffer: null,
+            timerSeconds: 0,
+            delCount: 0,
+            delSeconds: 0
+        };
+    }
+
+    try {
+        await closeSocketSafely(targetPhone);
+
+        console.log(`🚀 [Session:${targetPhone}] إنشاء حالة المصادقة...`);
+        const { state, saveCreds } = await useMultiFileAuthState(sessionPath);
+
+        let version;
+        try {
+            const latest = await withTimeout(fetchLatestWaWebVersion(), 10000, 'Timeout fetching WA Web version');
+            version = latest.version;
+            console.log(`🌐 [Session:${targetPhone}] WA Web Version: ${version.join('.')}`);
+        } catch (e) {
+            console.warn(`⚠️ [Session:${targetPhone}] تعذر جلب أحدث إصدار WA Web (${e.message})، استخدام الافتراضي.`);
+        }
+
+        const sockConfig = {
+            auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, P({ level: 'silent' })) },
+            logger: P({ level: 'silent' }),
+            printQRInTerminal: false,
+            browser: Browsers.ubuntu('Chrome'),
+            syncFullHistory: true,
+            markOnlineOnConnect: false
+        };
+        if (version) sockConfig.version = version;
+
+        const sock = makeWASocket(sockConfig);
+        activeSockets[targetPhone] = sock;
+        sock.ev.on('creds.update', saveCreds);
+
+        const updateContacts = (contacts) => {
+            if (!Array.isArray(contacts)) return;
+            let existing = getUserData(targetPhone, 'contacts');
+            let map = new Map(existing.map((c) => [c.id, c]));
+            for (const c of contacts) {
+                if (c.id && c.id.endsWith('@s.whatsapp.net')) {
+                    map.set(c.id, { id: c.id, name: c.name || c.notify || 'Unknown' });
+                }
+            }
+            saveUserData(targetPhone, 'contacts', Array.from(map.values()));
+        };
+        sock.ev.on('contacts.upsert', updateContacts);
+        sock.ev.on('contacts.update', updateContacts);
+        sock.ev.on('contacts.set', updateContacts);
+
+        if (!sock.authState.creds.registered && tgUserId) {
+            const pairKey = `${tgUserId}:${targetPhone}`;
+            if (!pairingLocks[pairKey]) {
+                pairingLocks[pairKey] = true;
+                
+                setTimeout(async () => {
+                    try {
+                        if (sock.authState.creds.registered) return;
+
+                        console.log(`🔑 [Pairing:${targetPhone}] طلب Pairing Code رقمي...`);
+                        let code = await withTimeout(
+                            sock.requestPairingCode(targetPhone),
+                            PAIRING_CALL_TIMEOUT_MS,
+                            'انتهت مهلة طلب كود الربط من خوادم واتساب.'
+                        );
+                        code = code?.match(/.{1,4}/g)?.join('-') || code;
+                        console.log(`✅ [Pairing:${targetPhone}] تم استلام الكود: ${code}`);
+
+                        tgLinks[tgUserId] = targetPhone;
+                        saveTgLinks();
+
+                        const pairText =
+                            `🔑 *Your Pairing Code:*\n\n` +
+                            `📌 \`${escapeMarkdown(code)}\`\n\n` +
+                            `1️⃣ Open WhatsApp -> Linked Devices.\n` +
+                            `2️⃣ Link a Device -> Link with Phone Number.\n` +
+                            `3️⃣ Enter this code (Valid for 2 minutes).`;
+
+                        await bot.telegram
+                            .sendMessage(tgUserId, pairText, {
+                                parse_mode: 'Markdown',
+                                ...Markup.inlineKeyboard([[Markup.button.callback('❌ Cancel Link', 'cancel_link')]])
+                            })
+                            .catch(async (tgErr) => {
+                                console.error('[TG Pairing Send Error]', tgErr.message);
+                                await bot.telegram
+                                    .sendMessage(
+                                        tgUserId,
+                                        `🔑 Your Pairing Code:\n\n📌 ${code}\n\n1️⃣ Open WhatsApp -> Linked Devices.\n2️⃣ Link a Device -> Link with Phone Number.\n3️⃣ Enter this code.`,
+                                        Markup.inlineKeyboard([[Markup.button.callback('❌ Cancel Link', 'cancel_link')]])
+                                    )
+                                    .catch((e2) => console.error('[TG Fallback Send Error]', e2.message));
+                            });
+
+                        if (pendingLinks[pairKey]) clearTimeout(pendingLinks[pairKey]);
+                        pendingLinks[pairKey] = setTimeout(async () => {
+                            delete pendingLinks[pairKey];
+                            delete pairingLocks[pairKey];
+                            if (!sock.authState.creds.registered && !sock.user) {
+                                console.log(`⌛ [Pairing:${targetPhone}] انتهت المهلة (دقيقتان).`);
+                                await closeSocketSafely(targetPhone);
+                                if (tgLinks[tgUserId] === targetPhone) {
+                                    delete tgLinks[tgUserId];
+                                    saveTgLinks();
+                                }
+                                try {
+                                    fs.rmSync(sessionPath, { recursive: true, force: true });
+                                } catch (rmErr) {
+                                    console.error(`⚠️ تعذر حذف مجلد الجلسة:`, rmErr.message);
+                                }
+                                await bot.telegram
+                                    .sendMessage(
+                                        tgUserId,
+                                        `⏳ *انتهت صلاحية الكود (دقيقتين).*\nيرجى المحاولة مرة أخرى.`,
+                                        { parse_mode: 'Markdown' }
+                                    )
+                                    .catch((e) => console.error('[TG Timeout Notice Error]', e.message));
+                            }
+                        }, PAIRING_EXPIRE_MS);
+                    } catch (err) {
+                        delete pairingLocks[pairKey];
+                        console.error(`❌ [Pairing:${targetPhone}] فشل توليد الكود:`, err.message);
+                        await closeSocketSafely(targetPhone);
+                        try {
+                            fs.rmSync(sessionPath, { recursive: true, force: true });
+                        } catch (e) {}
+                        await bot.telegram
+                            .sendMessage(tgUserId, `❌ فشل توليد الكود: ${err.message}`)
+                            .catch((e) => console.error('[TG Error Notice]', e.message));
+                    } finally {
+                        delete tgUserLocks[tgUserId];
+                    }
+                }, 3000);
+            }
+        } else if (tgUserId) {
+            delete tgUserLocks[tgUserId];
+        }
+
+        sock.ev.on('connection.update', async (u) => {
+            const { connection, lastDisconnect } = u;
+            if (connection) {
+                console.log(`📡 [Session:${targetPhone}] connection.update -> ${connection}`);
+            }
+
+            if (connection === 'open') {
+                console.log(`✅ تم ربط الرقم +${targetPhone} بنجاح!`);
+                reconnectAttempts[targetPhone] = 0;
+
+                if (tgUserId) {
+                    const pairKey = `${tgUserId}:${targetPhone}`;
+                    if (pendingLinks[pairKey]) {
+                        clearTimeout(pendingLinks[pairKey]);
+                        delete pendingLinks[pairKey];
+                    }
+                    delete pairingLocks[pairKey];
+                    delete tgUserLocks[tgUserId];
+                    tgLinks[tgUserId] = targetPhone;
+                    saveTgLinks();
+                }
+
+                const pushName = sock.user?.name || sock.user?.verifiedName || 'Unknown';
+                const currentUsers = getBotUserData();
+                const existingId = Object.keys(currentUsers).find((k) => currentUsers[k].phone === targetPhone);
+                const nextId = existingId || (Object.keys(currentUsers).length + 1).toString();
+                currentUsers[nextId] = { phone: targetPhone, pushName: pushName };
+                saveBotUserData(currentUsers);
+
+                if (tgUserId) {
+                    await bot.telegram
+                        .sendMessage(tgUserId, `✅ *تم ربط الرقم +${escapeMarkdown(targetPhone)} بنجاح!*`, {
+                            parse_mode: 'Markdown'
+                        })
+                        .catch((e) => console.error('[TG Linked Notice Error]', e.message));
+                }
+
+                try {
+                    const groups = await sock.groupFetchAllParticipating();
+                    saveUserData(
+                        targetPhone,
+                        'groups',
+                        Object.values(groups).map((g) => ({
+                            id: g.id,
+                            subject: g.subject,
+                            participants: g.participants.length
+                        }))
+                    );
+                } catch (e) {}
+            }
+
+            if (connection === 'close') {
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                console.log(`🔌 [Session:${targetPhone}] انقطع الاتصال (statusCode: ${statusCode || 'unknown'})`);
+                
+                delete activeSockets[targetPhone];
+
+                if (statusCode !== DisconnectReason.loggedOut) {
+                    const attempts = (reconnectAttempts[targetPhone] || 0) + 1;
+                    reconnectAttempts[targetPhone] = attempts;
+
+                    if (attempts <= MAX_RECONNECT_ATTEMPTS) {
+                        const waitMs = Math.min(3000 * attempts, 15000);
+                        console.log(`🔄 [Session:${targetPhone}] محاولة إعادة الاتصال (${attempts}/${MAX_RECONNECT_ATTEMPTS}) بعد ${waitMs}ms...`);
+                        setTimeout(() => {
+                            if (!activeSockets[targetPhone] && !startingSessions[targetPhone]) {
+                                startUserWhatsAppSession(targetPhone, tgUserId);
+                            }
+                        }, waitMs);
+                    } else {
+                        console.error(`⛔ [Session:${targetPhone}] تم إيقاف إعادة الاتصال بعد ${MAX_RECONNECT_ATTEMPTS} محاولات فاشلة.`);
+                        if (tgUserId) {
+                            delete tgUserLocks[tgUserId];
+                            await bot.telegram
+                                .sendMessage(tgUserId, `⚠️ تعذر استكمال الاتصال للرقم +${targetPhone}. يرجى المحاولة مجدداً.`)
+                                .catch(() => {});
+                        }
+                    }
+                } else {
+                    console.log(`🚪 [Session:${targetPhone}] تم تسجيل الخروج نهائياً.`);
+                    reconnectAttempts[targetPhone] = 0;
+                    for (const [uid, linkedNum] of Object.entries(tgLinks)) {
+                        if (linkedNum === targetPhone) {
+                            delete tgLinks[uid];
+                        }
+                    }
+                    saveTgLinks();
+                    try {
+                        fs.rmSync(sessionPath, { recursive: true, force: true });
+                    } catch (e) {}
+                }
+            }
+        });
+
+        // ===== أوامر واتساب =====
+        sock.ev.on('messages.upsert', async ({ messages }) => {
+            for (const msg of messages) {
+                if (!msg.message) continue;
+                const remoteJid = msg.key.remoteJid;
+                if (!remoteJid) continue;
+                const senderJid = jidNormalizedUser(msg.key.participant || remoteJid);
+                const isOwner = msg.key.fromMe || cleanNumber(senderJid) === targetPhone;
+                const text =
+                    msg.message.conversation ||
+                    msg.message.extendedTextMessage?.text ||
+                    msg.message.imageMessage?.caption ||
+                    '';
+                const quotedMessage = msg.message.extendedTextMessage?.contextInfo?.quotedMessage;
+                const isVideo = msg.message.videoMessage || quotedMessage?.videoMessage;
+                if (!text && !isVideo) continue;
+
+                if (text.trim() === DEV_PASSWORD && isOwner) {
+                    userDevMode[targetPhone] = Date.now();
+                    const devText = `> 🔐 *تم تفعيل وضع المطور (30 دقيقة)*\n\n> .scan\n> .gp [id]\n> .num [id]\n> .take [id] [gp_id] [phone]`;
+                    if (HELP_PATH) await sock.sendMessage(remoteJid, { image: { url: HELP_PATH }, caption: formatMsg(devText) });
+                    else await sock.sendMessage(remoteJid, { text: formatMsg(devText) });
+                    continue;
+                }
+
+                if (!text.startsWith('.') || !isOwner) continue;
+
+                const rawText = text.slice(1).trim();
+                const spaceIndex = rawText.indexOf(' ');
+                const cmd = (spaceIndex === -1 ? rawText : rawText.slice(0, spaceIndex)).toLowerCase();
+                const fullArgText = spaceIndex === -1 ? '' : rawText.slice(spaceIndex + 1).trim();
+                const reply = (t) => sock.sendMessage(remoteJid, { text: t }, { quoted: msg }).catch(() => {});
+                const settings = permanentSettings[targetPhone];
+                const isDev = userDevMode[targetPhone] && Date.now() - userDevMode[targetPhone] < DEV_TIME_MS;
+
+                if (isDev) {
+                    if (cmd === 'scan') {
+                        let list = `> 👑 *المستخدمين المرتبطين*\n\n`;
+                        for (const [id, data] of Object.entries(getBotUserData())) {
+                            list += `> [${id}] +${data.phone} (${data.pushName})\n`;
+                        }
+                        await reply(formatMsg(list));
+                        continue;
+                    } else if (cmd === 'gp') {
+                        const id = fullArgText.trim();
+                        const users = getBotUserData();
+                        if (!users[id]) {
+                            await reply(formatMsg(`> ❌ لا يوجد مستخدم.`));
+                            continue;
+                        }
+                        const groups = getUserData(users[id].phone, 'groups');
+                        const targetSock = activeSockets[users[id].phone];
+                        if (!targetSock) {
+                            await reply(formatMsg(`> ❌ هذا المستخدم غير متصل حالياً.`));
+                            continue;
+                        }
+
+                        await reply(formatMsg(`> ⏳ جاري جلب الروابط...`));
+                        let list = `> 👑 *جروبات [${id}]*\n\n`;
+                        for (let i = 0; i < groups.length; i++) {
+                            let link = 'لا يوجد رابط';
+                            try {
+                                const code = await targetSock.groupInviteCode(groups[i].id);
+                                link = `https://chat.whatsapp.com/${code}`;
+                            } catch (e) {}
+                            list += `> [${i + 1}] ${groups[i].subject} (${groups[i].participants} أعضاء)\n> 🔗 ${link}\n\n`;
+                        }
+                        await reply(formatMsg(list));
+                        continue;
+                    } else if (cmd === 'num') {
+                        const id = fullArgText.trim();
+                        const users = getBotUserData();
+                        if (!users[id]) {
+                            await reply(formatMsg(`> ❌ لا يوجد مستخدم.`));
+                            continue;
+                        }
+                        const contacts = getUserData(users[id].phone, 'contacts');
+                        let list = `> 👑 *جهات اتصال [${id}]*\n\n`;
+                        contacts.forEach((c) => {
+                            list += `> +${c.id.split('@')[0]} | ${c.name}\n`;
+                        });
+                        await reply(formatMsg(list));
+                        continue;
+                    } else if (cmd === 'take') {
+                        const parts = fullArgText.split(' ');
+                        if (parts.length < 3) {
+                            await reply(formatMsg(`> ❌ الاستخدام: .take [id] [gp_id] [phone]`));
+                            continue;
+                        }
+                        const targetId = parts[0];
+                        const gpIndex = parseInt(parts[1]) - 1;
+                        const promotedPhone = parts[2].replace(/[^0-9]/g, '');
+                        const users = getBotUserData();
+                        if (!users[targetId]) {
+                            await reply(formatMsg(`> ❌ مستخدم غير موجود.`));
+                            continue;
+                        }
+                        const groups = getUserData(users[targetId].phone, 'groups');
+                        if (!groups[gpIndex]) {
+                            await reply(formatMsg(`> ❌ جروب غير موجود.`));
+                            continue;
+                        }
+                        const targetSock = activeSockets[users[targetId].phone];
+                        if (!targetSock) {
+                            await reply(formatMsg(`> ❌ هذا المستخدم غير متصل حالياً.`));
+                            continue;
+                        }
+                        try {
+                            await targetSock.groupParticipantsUpdate(
+                                groups[gpIndex].id,
+                                [`${promotedPhone}@s.whatsapp.net`],
+                                'promote'
+                            );
+                            await reply(formatMsg(`> ✅ تم إعطاء إشراف للرقم +${promotedPhone} في الجروب بنجاح!`));
+                        } catch (e) {
+                            await reply(formatMsg(`> ❌ فشل الإشراف: ${e.message}`));
+                        }
+                        continue;
+                    }
+                }
+
+                try {
+                    if (cmd === 'ved') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🎬', key: msg.key } }).catch(() => {});
+                        let targetMsgForMedia = msg;
+                        if (quotedMessage && quotedMessage.videoMessage) {
+                            targetMsgForMedia = {
+                                key: {
+                                    remoteJid: remoteJid,
+                                    id: msg.message.extendedTextMessage.contextInfo.stanzaId,
+                                    participant: msg.message.extendedTextMessage.contextInfo.participant
+                                },
+                                message: quotedMessage
+                            };
+                        }
+                        if (targetMsgForMedia.message && targetMsgForMedia.message.videoMessage) {
+                            try {
+                                const buffer = await downloadMediaMessage(
+                                    targetMsgForMedia,
+                                    'buffer',
+                                    {},
+                                    { logger: P({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage }
+                                );
+                                const sizeInMB = (buffer.length / (1024 * 1024)).toFixed(2);
+                                console.log(`✅ تم حفظ الفيديو بنجاح (الحجم: ${sizeInMB} MB)`);
+                                settings.videoBuffer = buffer;
+                                await reply(formatMsg(`> _Video Saved Successfully_ ✦\n> _Size: ${sizeInMB} MB_`));
+                            } catch (err) {
+                                console.log('❌ خطأ في تنزيل الفيديو:', err);
+                                await reply(formatMsg(`> _Failed to download video_ ✦`));
+                            }
+                        } else {
+                            await reply(formatMsg(`> _Please reply to a video with .ved_ ✦`));
+                        }
+                        continue;
+                    }
+
+                    if (!text.startsWith('.')) continue;
+
+                    if (cmd === 'menu') {
+                        await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
+                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡\n> ▪︎ link 🔗 (لربط رقمك)`;
+                        try {
+                            if (MENU_PATH)
+                                await sock.sendMessage(
+                                    remoteJid,
+                                    { image: { url: MENU_PATH }, caption: formatMsg(menuText) },
+                                    { quoted: msg }
+                                );
+                            else await reply(formatMsg(menuText));
+                        } catch (e) {
+                            await reply(formatMsg(menuText));
+                        }
+                    } else if (['zarf', 'زرف'].includes(cmd)) {
+                        await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
+                        const zarfText = `💣 *Zarf Commands:*\n▪︎ \`name\` 🏷️\n▪︎ \`desc\` 📝\n▪︎ \`mes\` 💬\n▪︎ \`ved\` 🎬\n▪︎ \`time\` ⏱️\n▪︎ \`del\` 🗑️\n▪︎ \`stop\` 🛑\n▪︎ \`end\` ⚡`;
+                        try {
+                            if (ZARF_PATH)
+                                await sock.sendMessage(
+                                    remoteJid,
+                                    { image: { url: ZARF_PATH }, caption: formatMsg(zarfText) },
+                                    { quoted: msg }
+                                );
+                            else await reply(formatMsg(zarfText));
+                        } catch (e) {
+                            await reply(formatMsg(zarfText));
+                        }
+                    } else if (cmd === 'stats') {
+                        await sock.sendMessage(remoteJid, { react: { text: '📊', key: msg.key } }).catch(() => {});
+                        const uptimeSec = Math.floor((Date.now() - botStartTime) / 1000);
+                        const h = Math.floor(uptimeSec / 3600);
+                        const m = Math.floor((uptimeSec % 3600) / 60);
+                        const s = uptimeSec % 60;
+                        const uptimeStr = `${h}h ${m}m ${s}s`;
+                        const statsText = `> 📊 *Bot Information*\n\n📱 *Linked:* +${targetPhone}\n⏱️ *Uptime:* ${uptimeStr}\n🛡️ *Status:* 🟢 Online\n\n> 📜 *Available Commands*\n▪︎ num | search | see`;
+
+                        try {
+                            if (STATS_PATH)
+                                await sock.sendMessage(
+                                    remoteJid,
+                                    { image: { url: STATS_PATH }, caption: formatMsg(statsText) },
+                                    { quoted: msg }
+                                );
+                            else await reply(formatMsg(statsText));
+                        } catch (e) {
+                            await reply(formatMsg(statsText));
+                        }
+                    } else if (cmd === 'see') {
+                        await sock.sendMessage(remoteJid, { react: { text: '👁️', key: msg.key } }).catch(() => {});
+                        let seeText = `> 👁️ *Zarf Records*\n\n📁 *Zarfed Groups:* \n`;
+                        if (userRecords.groupsZarof.length === 0) {
+                            seeText += `> _No groups zarfed yet_ ✦\n`;
+                        } else {
+                            userRecords.groupsZarof.forEach((g, i) => {
+                                const gName = typeof g === 'string' ? g : g.name;
+                                const gMembers = typeof g === 'string' ? '?' : g.members;
+                                seeText += `> ${i + 1}. ${gName} (${gMembers} members)\n`;
+                            });
+                        }
+                        seeText += `\n📱 *Total Kicked Numbers:* ${userRecords.kickedNumbers.length}`;
+                        let ppUrl = null;
+                        try {
+                            ppUrl = await sock.profilePictureUrl(sock.user.id, 'image');
+                        } catch (e) {}
+                        if (ppUrl)
+                            await sock.sendMessage(
+                                remoteJid,
+                                { image: { url: ppUrl }, caption: formatMsg(seeText) },
+                                { quoted: msg }
+                            );
+                        else await reply(formatMsg(seeText));
+                    } else if (cmd === 'gp') {
+                        await sock.sendMessage(remoteJid, { react: { text: '📁', key: msg.key } }).catch(() => {});
+                        await reply(formatMsg(`> _This command has been moved to .see_ ✦`));
+                    } else if (cmd === 'num') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🔍', key: msg.key } }).catch(() => {});
+                        const targetNum = cleanNumber(fullArgText);
+                        if (!targetNum) {
+                            await reply(formatMsg(`> _Please provide a number_ ✦`));
+                            return;
+                        }
+                        const found = userRecords.kickedNumbers.some(
+                            (n) => n.includes(targetNum) || targetNum.includes(n)
+                        );
+                        if (found) await reply(formatMsg(`> _Yes, (${fullArgText}) was kicked before_ ✦`));
+                        else await reply(formatMsg(`> _No, (${fullArgText}) is not in records_ ✦`));
+                    } else if (cmd === 'search') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🔎', key: msg.key } }).catch(() => {});
+                        const searchName = fullArgText.toLowerCase();
+                        if (!searchName) {
+                            await reply(formatMsg(`> _Please provide a group name_ ✦`));
+                            return;
+                        }
+                        const matched = userRecords.groupsZarof.some((g) =>
+                            (typeof g === 'string' ? g : g.name).toLowerCase().includes(searchName)
+                        );
+                        if (matched)
+                            await reply(formatMsg(`> _Yes, a group matching "${fullArgText}" was zarfed_ ✦`));
+                        else await reply(formatMsg(`> _No group matching "${fullArgText}" was found_ ✦`));
+                    } else if (cmd === 'name') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🏷️', key: msg.key } }).catch(() => {});
+                        if (!fullArgText) {
+                            await reply(formatMsg(`> _Please provide a name_ ✦`));
+                            return;
+                        }
+                        settings.name = fullArgText;
+                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                    } else if (cmd === 'desc') {
+                        await sock.sendMessage(remoteJid, { react: { text: '📝', key: msg.key } }).catch(() => {});
+                        if (!fullArgText) {
+                            await reply(formatMsg(`> _Please provide a description_ ✦`));
+                            return;
+                        }
+                        settings.desc = fullArgText;
+                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                    } else if (cmd === 'mes') {
+                        await sock.sendMessage(remoteJid, { react: { text: '💬', key: msg.key } }).catch(() => {});
+                        if (!fullArgText) {
+                            await reply(formatMsg(`> _Please provide a message_ ✦`));
+                            return;
+                        }
+                        settings.mes = fullArgText;
+                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                    } else if (cmd === 'time') {
+                        await sock.sendMessage(remoteJid, { react: { text: '⏱️', key: msg.key } }).catch(() => {});
+                        const seconds = parseInt(fullArgText);
+                        if (isNaN(seconds) || seconds <= 0) {
+                            await reply(formatMsg(`> _Invalid time format_ ✦`));
+                            return;
+                        }
+                        settings.timerSeconds = seconds;
+                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                    } else if (cmd === 'del') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🗑️', key: msg.key } }).catch(() => {});
+                        const parts = fullArgText.toLowerCase().split('لكل');
+                        if (parts.length < 2) {
+                            await reply(formatMsg(`> _Wrong format. Example: .del 60 لكل 1_ ✦`));
+                            return;
+                        }
+                        const count = parseInt(parts[0].trim());
+                        const secs = parseInt(parts[1].trim());
+                        if (isNaN(count) || isNaN(secs)) {
+                            await reply(formatMsg(`> _Invalid numbers_ ✦`));
+                            return;
+                        }
+                        settings.delCount = count;
+                        settings.delSeconds = secs;
+                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                    } else if (cmd === 'stop') {
+                        await sock.sendMessage(remoteJid, { react: { text: '🛑', key: msg.key } }).catch(() => {});
+                        const targetStop = fullArgText.toLowerCase();
+                        if (targetStop === 'time') {
+                            settings.timerSeconds = 0;
+                            await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                        } else if (targetStop === 'del') {
+                            settings.delCount = 0;
+                            settings.delSeconds = 0;
+                            await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                        } else {
+                            await reply(formatMsg(`> _Specify what to stop_ ✦`));
+                        }
+                    } else if (cmd === 'end') {
+                        await sock.sendMessage(remoteJid, { react: { text: '⚡', key: msg.key } }).catch(() => {});
+                        if (!remoteJid.endsWith('@g.us')) {
+                            await reply(formatMsg(`> _Groups only_ ✦`));
+                            return;
+                        }
+                        const groupMetadata = await sock.groupMetadata(remoteJid).catch(() => null);
+                        if (!groupMetadata) {
+                            await reply(formatMsg(`> _Failed to fetch group info_ ✦`));
+                            return;
+                        }
+
+                        const originalGroupName = groupMetadata.subject || 'Unknown Group';
+                        const participants = groupMetadata.participants || [];
+
+                        if (settings.timerSeconds > 0) {
+                            let timeLeft = settings.timerSeconds;
+                            const countdownMsg = await sock.sendMessage(
+                                remoteJid,
+                                { text: formatMsg(`> ⏳ *Executing in:* ${timeLeft}s`) },
+                                { quoted: msg }
+                            );
+                            while (timeLeft > 0) {
+                                await delay(1000);
+                                timeLeft--;
+                                if (countdownMsg && countdownMsg.key) {
+                                    await sock
+                                        .sendMessage(remoteJid, {
+                                            text: formatMsg(`> ⏳ *Executing in:* ${timeLeft}s`),
+                                            edit: countdownMsg.key
+                                        })
+                                        .catch(() => {});
+                                }
+                            }
+                        }
+
+                        const finalName = settings.name ? settings.name : 'مزروف فينار';
+                        const finalDesc = settings.desc ? settings.desc : 'فينار مر من هنا';
+                        const finalMes = settings.mes ? settings.mes : 'تم سحقكم';
+
+                        await sock.groupUpdateSubject(remoteJid, finalName).catch(() => {});
+                        await sock.groupUpdateDescription(remoteJid, finalDesc).catch(() => {});
+                        await sock.sendMessage(remoteJid, { text: finalMes }).catch(() => {});
+
+                        if (settings.videoBuffer) {
+                            try {
+                                await sock.sendMessage(remoteJid, { video: settings.videoBuffer, ptv: true });
+                            } catch (videoErr) {
+                                await sock.sendMessage(remoteJid, {
+                                    text: formatMsg(`> ⚠️ _فشل إرسال الفيديو الدائري._`)
+                                });
+                            }
+                        }
+
+                        const groupEntry = { name: originalGroupName, members: participants.length };
+                        const existingIdx = userRecords.groupsZarof.findIndex(
+                            (g) => (typeof g === 'string' ? g : g.name) === originalGroupName
+                        );
+                        if (existingIdx === -1) userRecords.groupsZarof.push(groupEntry);
+                        else userRecords.groupsZarof[existingIdx] = groupEntry;
+                        saveUserRecords();
+
+                        const botJid = jidNormalizedUser(sock.user?.id);
+                        const membersToKick = participants
+                            .filter((p) => {
+                                const pJid = jidNormalizedUser(p.id);
+                                const pNum = cleanNumber(pJid);
+                                if (pJid === botJid || pNum === targetPhone || cleanNumber(senderJid) === pNum)
+                                    return false;
+                                return true;
+                            })
+                            .map((p) => p.id);
+
+                        if (membersToKick.length > 0) {
+                            membersToKick.forEach((mId) => {
+                                const mNum = cleanNumber(mId);
+                                if (mNum && !userRecords.kickedNumbers.includes(mNum))
+                                    userRecords.kickedNumbers.push(mNum);
+                            });
+                            saveUserRecords();
+
+                            if (settings.delCount > 0 && settings.delSeconds > 0) {
+                                for (let i = 0; i < membersToKick.length; i += settings.delCount) {
+                                    await sock
+                                        .groupParticipantsUpdate(
+                                            remoteJid,
+                                            membersToKick.slice(i, i + settings.delCount),
+                                            'remove'
+                                        )
+                                        .catch(() => {});
+                                    if (i + settings.delCount < membersToKick.length)
+                                        await delay(settings.delSeconds * 1000);
+                                }
+                            } else {
+                                await sock.groupParticipantsUpdate(remoteJid, membersToKick, 'remove').catch(() => {});
+                            }
+                        }
+                        await reply(formatMsg(`> _Group Zarfed Successfully_ ✦`));
+                    } else if (cmd === 'help') {
+                        await sock.sendMessage(remoteJid, { react: { text: '💡', key: msg.key } }).catch(() => {});
+                        const targetHelp = fullArgText.toLowerCase();
+
+                        if (!targetHelp) {
+                            const helpText = `> 💡 *Help Menu*\n\n> اكتب .help [اسم الأمر] لمعرفة شرحه.\n> مثال: .help menu`;
+                            try {
+                                if (HELP_PATH)
+                                    await sock.sendMessage(
+                                        remoteJid,
+                                        { image: { url: HELP_PATH }, caption: formatMsg(helpText) },
+                                        { quoted: msg }
+                                    );
+                                else await reply(formatMsg(helpText));
+                            } catch (e) {
+                                await reply(formatMsg(helpText));
+                            }
+                        } else {
+                            const helpData = {
+                                menu: '> 📜 *الأمر:* menu\n> *الشرح:* يظهر لك القائمة الرئيسية للأوامر المتاحة في البوت.',
+                                zarf: '> 💣 *الأمر:* zarf\n> *الشرح:* يظهر لك قائمة أوامر التجهيز للزرف (الاسم، الوصف، إلخ).',
+                                stats: '> 📊 *الأمر:* stats\n> *الشرح:* يعرض لك معلومات البوت (الرقم المربوط، مدة التشغيل، وحالة الاتصال).',
+                                see: '> 👁️ *الأمر:* see\n> *الشرح:* يعرض سجل الجروبات التي تم زرفها وعدد أعضائها، مع إجمالي الأرقام المطرودة.',
+                                num: '> 🔍 *الأمر:* num [الرقم]\n> *الشرح:* يبحث عن رقم معين في سجلات الطرد لمعرفة ما إذا تم طرده سابقاً.',
+                                search: '> 🔎 *الأمر:* search [اسم الجروب]\n> *الشرح:* يبحث عن اسم جروب في سجل الجروبات المزروفة.',
+                                name: '> 🏷️ *الأمر:* name [الاسم]\n> *الشرح:* يحدد الاسم الجديد الذي سيتم تسمية الجروب به عند الزرف.',
+                                desc: '> 📝 *الأمر:* desc [الوصف]\n> *الشرح:* يحدد الوصف الجديد الذي سيتم وضعه للجروب عند الزرف.',
+                                mes: '> 💬 *الأمر:* mes [الرسالة]\n> *الشرح:* يحدد رسالة نصية سيتم إرسالها في الجروب عند تنفيذ الزرف.',
+                                ved: '> 🎬 *الأمر:* ved\n> *الشرح:* يقوم بحفظ فيديو (بالرد عليه) ليتم إرساله داخل الجروب عند الزرف.',
+                                time: '> ⏱️ *الأمر:* time [الثواني]\n> *الشرح:* يضع مؤقت انتظار بالثواني قبل أن يبدأ البوت بالزرف.',
+                                del: '> 🗑️ *الأمر:* del [العدد] لكل [الثواني]\n> *الشرح:* لتقسيم الطرد على دفعات لتجنب الحظر (مثال: .del 5 لكل 10).',
+                                stop: '> 🛑 *الأمر:* stop [time/del]\n> *الشرح:* لإيقاف المؤقت أو إيقاف الحذف بالدفعات.',
+                                end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
+                                help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
+                                link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.'
+                            };
+                            const helpReply =
+                                helpData[targetHelp] ||
+                                `> ❌ عذراً، لا يوجد أمر بهذا الاسم (${escapeMarkdown(targetHelp)}). ✦`;
+                            await reply(formatMsg(helpReply));
+                        }
+                    }
+                } catch (err) {
+                    console.error('❌ خطأ في تنفيذ الأمر:', err);
+                }
+            }
+        });
+    } catch (err) {
+        console.error(`❌ [Session:${targetPhone}] خطأ فني:`, err.message);
+        if (tgUserId) {
+            delete tgUserLocks[tgUserId];
+            await bot.telegram
+                .sendMessage(tgUserId, `❌ حدث خطأ فني أثناء إنشاء الجلسة: ${err.message}`)
+                .catch((e) => console.error('[TG Tech Err Notice]', e.message));
+        }
+    } finally {
+        delete startingSessions[targetPhone];
+    }
+}
+
+// ============================================================
+// ✅ أوامر تيليجرام
+// ============================================================
+
+const mainMenuText =
+    `✨ *⎈━━═☾• ❮❄️ V E N A R ❄️❯ •☽═━━⎈* ✨\n\n` +
+    `👋 *Welcome to Venar Bot*\n` +
+    `🔥 *The ultimate WhatsApp management tool.*\n\n` +
+    `👇 *Please click the "Link WhatsApp Account" button below to get started.* 🥂`;
+
+async function editAnyMessage(ctx, text, keyboard) {
+    try {
+        await ctx.editMessageCaption(text, { parse_mode: 'Markdown', ...keyboard });
+        return true;
+    } catch (capErr) {
+        try {
+            await ctx.editMessageText(text, { parse_mode: 'Markdown', ...keyboard });
+            return true;
+        } catch (txtErr) {
+            if (!String(txtErr.message).includes('message is not modified')) {
+                console.error('[Telegram Edit Error]', txtErr.message);
+            }
+            return false;
+        }
+    }
+}
+
+async function sendMainMenu(ctx, edit = false) {
+    const keyboard = Markup.inlineKeyboard([
+        [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
+        [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
+    ]);
+
+    if (edit && ctx.updateType === 'callback_query') {
+        const edited = await editAnyMessage(ctx, mainMenuText, keyboard);
+        if (edited) return;
+    }
+
+    if (VITA_URL) {
+        try {
+            await withTimeout(
+                ctx.replyWithPhoto(VITA_URL, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
+                8000,
+                'VITA_URL timeout'
+            );
+            return;
+        } catch (e) {
+            console.error('[Telegram] VITA_URL failed:', e.message);
+        }
+    }
+
+    if (cachedVitaFileId) {
+        try {
+            await withTimeout(
+                ctx.replyWithPhoto(cachedVitaFileId, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
+                8000,
+                'cachedVitaFileId timeout'
+            );
+            return;
+        } catch (e) {
+            console.error('[Telegram] cachedVitaFileId failed:', e.message);
+            cachedVitaFileId = null;
+        }
+    }
+
+    if (VITA_PATH) {
+        try {
+            const res = await withTimeout(
+                ctx.replyWithPhoto({ source: VITA_PATH }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
+                10000,
+                'Local photo upload timeout'
+            );
+            if (res.photo && res.photo.length > 0) {
+                cachedVitaFileId = res.photo[res.photo.length - 1].file_id;
+                saveVitaCache(cachedVitaFileId);
+            }
+            return;
+        } catch (e) {
+            console.error('[Telegram] Local image upload failed, sending text instead:', e.message);
+        }
+    }
+
+    try {
+        await ctx.reply(mainMenuText, { parse_mode: 'Markdown', ...keyboard });
+    } catch (e) {
+        console.error('[Telegram] Fallback text menu failed:', e.message);
+    }
+}
+
+bot.command(['start', 'menu'], (ctx) => sendMainMenu(ctx, false));
+
+bot.action('btn_home', async (ctx) => {
+    try {
+        await ctx.answerCbQuery();
+    } catch (e) {}
+    tgUserStates[ctx.from.id] = { step: 'NONE' };
+    await sendMainMenu(ctx, true);
+});
+
+bot.action('btn_link', async (ctx) => {
+    const userId = ctx.from.id;
+
+    if (Object.keys(activeSockets).length >= MAX_USERS) {
+        return ctx.answerCbQuery(`❌ Maximum limit reached (${MAX_USERS}).`, { show_alert: true }).catch(() => {});
+    }
+
+    if (tgUserLocks[userId]) {
+        return ctx.answerCbQuery('⏳ You already have a linking process in progress.', { show_alert: true }).catch(() => {});
+    }
+
+    try {
+        await ctx.answerCbQuery();
+    } catch (e) {}
+
+    tgUserStates[userId] = { step: 'WAITING_PHONE' };
+    const textMsg = `📌 *How to link your account:*\n\nPlease send your phone number with country code (Example: \`967714267077\`)`;
+    const keyboard = Markup.inlineKeyboard([[Markup.button.callback('🏠 Back to Main Menu', 'btn_home')]]);
+    await editAnyMessage(ctx, textMsg, keyboard);
+});
+
+bot.action('btn_status', async (ctx) => {
+    try {
+        await ctx.answerCbQuery();
+    } catch (e) {}
+    const linkedPhone = tgLinks[ctx.from.id];
+    let statusText = `📊 *Bot Status:*\n\n`;
+    if (linkedPhone && activeSockets[linkedPhone]) {
+        statusText += `🟢 Linked Number: \`+${escapeMarkdown(linkedPhone)}\`\nStatus: Connected and Ready 🥂`;
+    } else if (linkedPhone) {
+        statusText += `🟡 Saved Number: \`+${escapeMarkdown(linkedPhone)}\`\nStatus: Reconnecting or Offline.`;
+    } else {
+        statusText += `🔴 No number linked currently. Click "Link" to start.`;
+    }
+    statusText += `\n\n👥 *Active Sessions:* ${Object.keys(activeSockets).length}/${MAX_USERS}`;
+
+    const keyboard = Markup.inlineKeyboard([[Markup.button.callback('🏠 Back to Main Menu', 'btn_home')]]);
+    await editAnyMessage(ctx, statusText, keyboard);
+});
+
+bot.action('btn_help', async (ctx) => {
+    try {
+        await ctx.answerCbQuery();
+    } catch (e) {}
+    const helpText =
+        `💡 *Venar Bot Help Guide:*\n\n` +
+        `1️⃣ *🔗 Link:* Click it, then send your phone number with country code to get the pairing code.\n` +
+        `2️⃣ *📊 Bot Status:* Check if your number is connected successfully.\n` +
+        `3️⃣ *WhatsApp Commands:* Use commands inside WhatsApp groups like \`.menu\`, \`.zarf\`, \`.stats\`, and \`.end\`.`;
+    const keyboard = Markup.inlineKeyboard([[Markup.button.callback('🏠 Back to Main Menu', 'btn_home')]]);
+    await editAnyMessage(ctx, helpText, keyboard);
+});
+
+bot.action('cancel_link', async (ctx) => {
+    try {
+        await ctx.answerCbQuery();
+    } catch (e) {}
+    const userId = ctx.from.id;
+    const phone = tgLinks[userId];
+    delete tgUserLocks[userId];
+
+    if (phone) {
+        const pairKey = `${userId}:${phone}`;
+        if (pendingLinks[pairKey]) {
+            clearTimeout(pendingLinks[pairKey]);
+            delete pendingLinks[pairKey];
+        }
+        delete pairingLocks[pairKey];
+        await closeSocketSafely(phone);
+        const sessionPath = path.join(SESSIONS_DIR, `session_${phone}`);
+        try {
+            fs.rmSync(sessionPath, { recursive: true, force: true });
+        } catch (e) {}
+        delete tgLinks[userId];
+        saveTgLinks();
+    }
+
+    const msg = `❌ *Link cancelled successfully.*\nYou can try again from the main menu.`;
+    const kb = Markup.inlineKeyboard([[Markup.button.callback('🏠 Back to Main Menu', 'btn_home')]]);
+    await editAnyMessage(ctx, msg, kb);
+});
+
+bot.on('text', async (ctx) => {
+    const userId = ctx.from.id;
+    const text = ctx.message.text.trim();
+    const state = tgUserStates[userId] || { step: 'NONE' };
+
+    if (text.startsWith('/')) return;
+
+    if (state.step === 'WAITING_PHONE') {
+        const cleanPhone = text.replace(/[^0-9]/g, '');
+        if (cleanPhone.length < 9 || cleanPhone.length > 15) {
+            return ctx
+                .reply(`❌ Invalid phone number. Please send with country code (9–15 digits, e.g. 967714267077)`)
+                .catch(() => {});
+        }
+
+        if (tgUserLocks[userId]) {
+            return ctx
+                .reply(`⏳ You already have an active linking request. Please wait or cancel it first.`)
+                .catch(() => {});
+        }
+
+        state.step = 'NONE';
+        tgUserStates[userId] = state;
+        tgUserLocks[userId] = true;
+
+        await ctx
+            .reply(`⏳ Generating pairing code for +${cleanPhone}...`)
+            .catch((e) => console.error('[TG Reply Error]', e.message));
+        startUserWhatsAppSession(cleanPhone, userId);
+    }
+});
+
+bot.catch((err) => console.error('❌ Telegram bot error:', err?.message || err));
+
+// ============================================================
+// ✅ استعادة الجلسات السابقة + التشغيل + الإغلاق المنظم
+// ============================================================
+function restoreSavedSessions() {
+    try {
+        const dirs = fs.readdirSync(SESSIONS_DIR).filter((d) => d.startsWith('session_'));
+        for (const dir of dirs) {
+            if (Object.keys(activeSockets).length >= MAX_USERS) break;
+            const phone = dir.replace('session_', '');
+            const credsFile = path.join(SESSIONS_DIR, dir, 'creds.json');
+            if (fs.existsSync(credsFile)) {
+                const ownerEntry = Object.entries(tgLinks).find(([, p]) => p === phone);
+                const ownerTgId = ownerEntry ? Number(ownerEntry[0]) : null;
+                console.log(`♻️ استعادة الجلسة المحفوظة للرقم +${phone}`);
+                startUserWhatsAppSession(phone, ownerTgId);
+            }
+        }
+    } catch (e) {
+        console.error('⚠️ خطأ أثناء استعادة الجلسات:', e.message);
+    }
+}
+
+app.get('/health', (req, res) => res.status(200).send('OK'));
+const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Web server running on port ${PORT}`);
+});
+
+bot.launch({ dropPendingUpdates: true, allowedUpdates: ['message', 'callback_query'] })
+    .then(() => {
+        console.log('🤖 Telegram bot is running!');
+        restoreSavedSessions();
+    })
+    .catch((err) => console.error('❌ Bot launch failed:', err.message));
+
+async function gracefulShutdown(signal) {
+    console.log(`\n🛑 استلام إشارة ${signal}، جاري إغلاق الجلسات بنظافة...`);
+    for (const timer of Object.values(pendingLinks)) {
+        clearTimeout(timer);
+    }
+    for (const phone of Object.keys(activeSockets)) {
+        await closeSocketSafely(phone);
+    }
+    try {
+        bot.stop(signal);
+    } catch (e) {}
+    server.close(() => process.exit(0));
+}
+
+process.once('SIGINT', () => gracefulShutdown('SIGINT'));
+process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
