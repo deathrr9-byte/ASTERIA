@@ -92,8 +92,6 @@ function writeJsonFileSafe(filePath, data) {
     }
 }
 
-// ✅ ملاحظة: تم إزالة userRecords العام لأن كل جلسة يجب أن يكون لها سجلاتها الخاصة
-
 let tgLinks = readJsonFileSafe(TG_LINKS_FILE, {});
 function saveTgLinks() {
     writeJsonFileSafe(TG_LINKS_FILE, tgLinks);
@@ -123,8 +121,6 @@ function findImagePath(filename) {
 
 const MENU_PATH = findImagePath('image.jpg');
 const ZARF_PATH = findImagePath('zarf.jpg');
-
-// ✅ التعديل الوحيد: إضافة image.jpg هنا ليكون هو الصورة الأساسية
 const VITA_PATH =
     findImagePath('image.jpg') ||
     findImagePath('VITA.jpg') ||
@@ -132,7 +128,6 @@ const VITA_PATH =
     findImagePath('VITA.jpeg') ||
     findImagePath('vita.jpeg') ||
     ZARF_PATH;
-
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
@@ -178,9 +173,6 @@ async function closeSocketSafely(phone) {
     }
 }
 
-// ============================================================
-// ⚠️ أوامر الواتساب (لم يتم تغيير طريقة عمل أي أمر نهائياً)
-// ============================================================
 async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
     if (startingSessions[targetPhone]) {
         console.log(`⏳ جلسة +${targetPhone} قيد البدء بالفعل.`);
@@ -199,7 +191,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
     startingSessions[targetPhone] = true;
     const sessionPath = path.join(SESSIONS_DIR, `session_${targetPhone}`);
 
-    // ✅ سجلات خاصة بكل جلسة (معزولة تماماً عن باقي الجلسات)
     const recordsPath = path.join(DATA_DIR, `records_${targetPhone}.json`);
     let userRecords = readJsonFileSafe(recordsPath, { groupsZarof: [], kickedNumbers: [] });
     const saveUserRecords = () => {
@@ -233,12 +224,13 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             console.warn(`⚠️ [Session:${targetPhone}] تعذر جلب أحدث إصدار WA Web (${e.message})، استخدام الافتراضي.`);
         }
 
+        // ✅ التعديل الأول: تغيير syncFullHistory إلى false لتسريع الاستجابة
         const sockConfig = {
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, P({ level: 'silent' })) },
             logger: P({ level: 'silent' }),
             printQRInTerminal: false,
             browser: Browsers.ubuntu('Chrome'),
-            syncFullHistory: true,
+            syncFullHistory: false,
             markOnlineOnConnect: false
         };
         if (version) sockConfig.version = version;
@@ -444,9 +436,10 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             }
         });
 
-        // ===== أوامر واتساب =====
-        sock.ev.on('messages.upsert', async ({ messages }) => {
-            for (const msg of messages) {
+        // ✅ التعديل الثاني: تصفية الرسائل لتجاهل التاريخ القديم والاستماع فقط للرسائل الجديدة
+        sock.ev.on('messages.upsert', async (m) => {
+            if (m.type !== 'notify') return; 
+            for (const msg of m.messages) {
                 if (!msg.message) continue;
                 const remoteJid = msg.key.remoteJid;
                 if (!remoteJid) continue;
