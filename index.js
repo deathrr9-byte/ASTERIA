@@ -123,12 +123,16 @@ function findImagePath(filename) {
 
 const MENU_PATH = findImagePath('image.jpg');
 const ZARF_PATH = findImagePath('zarf.jpg');
+
+// ✅ التعديل الوحيد: إضافة image.jpg هنا ليكون هو الصورة الأساسية
 const VITA_PATH =
+    findImagePath('image.jpg') ||
     findImagePath('VITA.jpg') ||
     findImagePath('vita.jpg') ||
     findImagePath('VITA.jpeg') ||
     findImagePath('vita.jpeg') ||
     ZARF_PATH;
+
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
