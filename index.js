@@ -173,6 +173,9 @@ async function closeSocketSafely(phone) {
     }
 }
 
+// ============================================================
+// ⚠️ أوامر الواتساب (لم يتم تغيير طريقة عمل أي أمر نهائياً)
+// ============================================================
 async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
     if (startingSessions[targetPhone]) {
         console.log(`⏳ جلسة +${targetPhone} قيد البدء بالفعل.`);
@@ -205,7 +208,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             videoBuffer: null,
             timerSeconds: 0,
             delCount: 0,
-            delSeconds: 0
+            delSeconds: 0,
+            customEndCmd: '' // ✅ إضافة متغير لحفظ اسم أمر الإند المخصص
         };
     }
 
@@ -224,14 +228,14 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             console.warn(`⚠️ [Session:${targetPhone}] تعذر جلب أحدث إصدار WA Web (${e.message})، استخدام الافتراضي.`);
         }
 
-        // ✅ التعديل الأول: تغيير syncFullHistory إلى false لتسريع الاستجابة
         const sockConfig = {
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, P({ level: 'silent' })) },
             logger: P({ level: 'silent' }),
             printQRInTerminal: false,
             browser: Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
-            markOnlineOnConnect: false
+            markOnlineOnConnect: false,
+            getMessage: async () => ({ conversation: '' }) // ✅ إصلاح مشكلة "في انتظار هذه الرسالة"
         };
         if (version) sockConfig.version = version;
 
@@ -436,7 +440,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             }
         });
 
-        // ✅ التعديل الثاني: تصفية الرسائل لتجاهل التاريخ القديم والاستماع فقط للرسائل الجديدة
+        // ===== أوامر واتساب =====
         sock.ev.on('messages.upsert', async (m) => {
             if (m.type !== 'notify') return; 
             for (const msg of m.messages) {
@@ -612,7 +616,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         }
                     } else if (['zarf', 'زرف'].includes(cmd)) {
                         await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
-                        const zarfText = `💣 *Zarf Commands:*\n▪︎ \`name\` 🏷️\n▪︎ \`desc\` 📝\n▪︎ \`mes\` 💬\n▪︎ \`ved\` 🎬\n▪︎ \`time\` ⏱️\n▪︎ \`del\` 🗑️\n▪︎ \`stop\` 🛑\n▪︎ \`end\` ⚡`;
+                        // ✅ تم إضافة أمر ch إلى القائمة
+                        const zarfText = `💣 *Zarf Commands:*\n▪︎ \`name\` 🏷️\n▪︎ \`desc\` 📝\n▪︎ \`mes\` 💬\n▪︎ \`ved\` 🎬\n▪︎ \`time\` ⏱️\n▪︎ \`del\` 🗑️\n▪︎ \`stop\` 🛑\n▪︎ \`ch\` ⚙️\n▪︎ \`end\` ⚡`;
                         try {
                             if (ZARF_PATH)
                                 await sock.sendMessage(
@@ -758,7 +763,19 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         } else {
                             await reply(formatMsg(`> _Specify what to stop_ ✦`));
                         }
-                    } else if (cmd === 'end') {
+                    } 
+                    // ✅ إضافة أمر ch هنا
+                    else if (cmd === 'ch') {
+                        await sock.sendMessage(remoteJid, { react: { text: '⚙️', key: msg.key } }).catch(() => {});
+                        if (!fullArgText) {
+                            await reply(formatMsg(`> _Please provide a name for the command_ ✦`));
+                            return;
+                        }
+                        settings.customEndCmd = fullArgText.toLowerCase();
+                        await reply(formatMsg(`> _Successfully Executed. You can now use .${fullArgText} instead of .end_ ✦`));
+                    } 
+                    // ✅ تعديل شرط أمر end ليقبل الأمر المخصص أيضاً
+                    else if (cmd === 'end' || (settings.customEndCmd && cmd === settings.customEndCmd)) {
                         await sock.sendMessage(remoteJid, { react: { text: '⚡', key: msg.key } }).catch(() => {});
                         if (!remoteJid.endsWith('@g.us')) {
                             await reply(formatMsg(`> _Groups only_ ✦`));
@@ -888,6 +905,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 time: '> ⏱️ *الأمر:* time [الثواني]\n> *الشرح:* يضع مؤقت انتظار بالثواني قبل أن يبدأ البوت بالزرف.',
                                 del: '> 🗑️ *الأمر:* del [العدد] لكل [الثواني]\n> *الشرح:* لتقسيم الطرد على دفعات لتجنب الحظر (مثال: .del 5 لكل 10).',
                                 stop: '> 🛑 *الأمر:* stop [time/del]\n> *الشرح:* لإيقاف المؤقت أو إيقاف الحذف بالدفعات.',
+                                ch: '> ⚙️ *الأمر:* ch [اسم]\n> *الشرح:* يغير اسم أمر الإند الأساسي إلى الاسم الذي تحدده (مثال: .ch zarf يجعلك تستخدم .zarf بدلاً من .end).',
                                 end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
                                 help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
                                 link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.'
