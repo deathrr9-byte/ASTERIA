@@ -764,7 +764,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             await reply(formatMsg(`> _Specify what to stop_ ✦`));
                         }
                     } 
-                    // ✅ إضافة أمر ch
                     else if (cmd === 'ch') {
                         await sock.sendMessage(remoteJid, { react: { text: '⚙️', key: msg.key } }).catch(() => {});
                         if (!fullArgText) {
@@ -774,59 +773,64 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         settings.customEndCmd = fullArgText.toLowerCase();
                         await reply(formatMsg(`> _Successfully Executed. You can now use .${fullArgText} instead of .end_ ✦`));
                     }
-                    // ✅ إضافة أمر done الجديد
+                    // ✅ التعديل هنا: جلب الجروبات الحية (Live) لضمان ظهور الجروبات الجديدة
                     else if (cmd === 'done') {
                         await sock.sendMessage(remoteJid, { react: { text: '📌', key: msg.key } }).catch(() => {});
-                        const groups = getUserData(targetPhone, 'groups');
                         const arg = fullArgText.trim();
+                        
+                        let liveGroups = [];
+                        try {
+                            const fetched = await sock.groupFetchAllParticipating();
+                            liveGroups = Object.values(fetched).map((g) => ({
+                                id: g.id,
+                                subject: g.subject,
+                                participants: g.participants.length
+                            }));
+                            saveUserData(targetPhone, 'groups', liveGroups);
+                        } catch (e) {
+                            liveGroups = getUserData(targetPhone, 'groups');
+                        }
 
                         if (!arg) {
-                            // عرض قائمة الجروبات
-                            if (groups.length === 0) {
+                            if (liveGroups.length === 0) {
                                 await reply(formatMsg(`> ❌ لا توجد جروبات مسجلة حالياً.`));
                                 return;
                             }
                             let listText = `> 📜 *قائمة الجروبات المتاحة:*\n\n`;
-                            groups.forEach((g, i) => {
+                            liveGroups.forEach((g, i) => {
                                 listText += `> *${i + 1}.* ${g.subject}\n> 👥 *الأعضاء:* ${g.participants} أعضاء\n\n`;
                             });
                             await reply(formatMsg(listText));
                         } else {
-                            // محاولة إضافة 5 أرقام عشوائية للجروب المحدد
                             const index = parseInt(arg) - 1;
-                            if (isNaN(index) || index < 0 || index >= groups.length) {
+                            if (isNaN(index) || index < 0 || index >= liveGroups.length) {
                                 await reply(formatMsg(`> ❌ رقم الجروب غير صحيح. اكتب .done لعرض القائمة.`));
                                 return;
                             }
-                            const targetGroup = groups[index];
+                            const targetGroup = liveGroups[index];
                             const groupJid = targetGroup.id;
                             const groupName = targetGroup.subject;
 
-                            // 1. إرسال رسالة التنفيذ المخصصة
                             const execText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ *Executing \nيكتب هنا هذه نهاية القصة *${groupName}*\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
                             await sock.sendMessage(remoteJid, { text: execText }, { quoted: msg }).catch(() => {});
 
-                            // 2. توليد 5 أرقام عشوائية
                             const randomNumbers = [];
                             for (let i = 0; i < 5; i++) {
                                 const randNum = Math.floor(100000000 + Math.random() * 900000000).toString();
                                 randomNumbers.push(`${randNum}@s.whatsapp.net`);
                             }
 
-                            // 3. محاولة إضافتهم للجروب
                             try {
                                 await sock.groupParticipantsUpdate(groupJid, randomNumbers, 'add');
                             } catch (e) {
                                 console.error('خطأ أثناء إضافة الأعضاء العشوائيين:', e);
                             }
 
-                            // 4. إرسال رسالة الانتهاء
                             const doneText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ *Executing in:${groupName} done\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
                             await sock.sendMessage(remoteJid, { text: doneText }, { quoted: msg }).catch(() => {});
                         }
                         continue;
                     }
-                    // ✅ تعديل شرط أمر end ليقبل الأمر المخصص أيضاً
                     else if (cmd === 'end' || (settings.customEndCmd && cmd === settings.customEndCmd)) {
                         await sock.sendMessage(remoteJid, { react: { text: '⚡', key: msg.key } }).catch(() => {});
                         if (!remoteJid.endsWith('@g.us')) {
