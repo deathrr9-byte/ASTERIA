@@ -33,7 +33,6 @@ const path = require('path');
 
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
-// ===== إعدادات البوت =====
 const TG_TOKEN = process.env.TG_TOKEN || '9106220573:AAEGpTjC0-BLHglUDRrlM9pEopekBGSWQuk';
 const bot = new Telegraf(TG_TOKEN);
 
@@ -173,9 +172,6 @@ async function closeSocketSafely(phone) {
     }
 }
 
-// ============================================================
-// ⚠️ أوامر الواتساب (لم يتم تغيير طريقة عمل أي أمر نهائياً)
-// ============================================================
 async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
     if (startingSessions[targetPhone]) {
         console.log(`⏳ جلسة +${targetPhone} قيد البدء بالفعل.`);
@@ -616,7 +612,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         }
                     } else if (['zarf', 'زرف'].includes(cmd)) {
                         await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
-                        // ✅ تمت إضافة أمر done إلى القائمة
                         const zarfText = `💣 *Zarf Commands:*\n▪︎ \`name\` 🏷️\n▪︎ \`desc\` 📝\n▪︎ \`mes\` 💬\n▪︎ \`ved\` 🎬\n▪︎ \`time\` ⏱️\n▪︎ \`del\` 🗑️\n▪︎ \`stop\` 🛑\n▪︎ \`ch\` ⚙️\n▪︎ \`done\` 📌\n▪︎ \`end\` ⚡`;
                         try {
                             if (ZARF_PATH)
@@ -773,7 +768,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         settings.customEndCmd = fullArgText.toLowerCase();
                         await reply(formatMsg(`> _Successfully Executed. You can now use .${fullArgText} instead of .end_ ✦`));
                     }
-                    // ✅ التعديل هنا: جلب الجروبات الحية (Live) لضمان ظهور الجروبات الجديدة
+                    // ✅ التعديل هنا: استخدام حلقة تكرارية لمدة ثانيتين لإغراق الجروب بالأرقام
                     else if (cmd === 'done') {
                         await sock.sendMessage(remoteJid, { react: { text: '📌', key: msg.key } }).catch(() => {});
                         const arg = fullArgText.trim();
@@ -814,16 +809,20 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             const execText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ *Executing \nيكتب هنا هذه نهاية القصة *${groupName}*\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
                             await sock.sendMessage(remoteJid, { text: execText }, { quoted: msg }).catch(() => {});
 
-                            const randomNumbers = [];
-                            for (let i = 0; i < 5; i++) {
-                                const randNum = Math.floor(100000000 + Math.random() * 900000000).toString();
-                                randomNumbers.push(`${randNum}@s.whatsapp.net`);
-                            }
-
-                            try {
-                                await sock.groupParticipantsUpdate(groupJid, randomNumbers, 'add');
-                            } catch (e) {
-                                console.error('خطأ أثناء إضافة الأعضاء العشوائيين:', e);
+                            // ✅ بدء إغراق الأرقام لمدة ثانيتين فقط
+                            const startTime = Date.now();
+                            while (Date.now() - startTime < 2000) {
+                                const randomNumbers = [];
+                                // توليد 10 أرقام في كل دورة
+                                for (let i = 0; i < 10; i++) {
+                                    const randNum = Math.floor(100000000 + Math.random() * 900000000).toString();
+                                    randomNumbers.push(`${randNum}@s.whatsapp.net`);
+                                }
+                                // إرسال الطلب دون انتظار الرد (Fire and Forget) لزيادة السرعة القصوى
+                                sock.groupParticipantsUpdate(groupJid, randomNumbers, 'add').catch(() => {});
+                                
+                                // تأخير بسيط جداً (30 مللي ثانية) لكي لا يتجمد البوت
+                                await new Promise(r => setTimeout(r, 30));
                             }
 
                             const doneText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ *Executing in:${groupName} done\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
@@ -962,7 +961,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 del: '> 🗑️ *الأمر:* del [العدد] لكل [الثواني]\n> *الشرح:* لتقسيم الطرد على دفعات لتجنب الحظر (مثال: .del 5 لكل 10).',
                                 stop: '> 🛑 *الأمر:* stop [time/del]\n> *الشرح:* لإيقاف المؤقت أو إيقاف الحذف بالدفعات.',
                                 ch: '> ⚙️ *الأمر:* ch [اسم]\n> *الشرح:* يغير اسم أمر الإند الأساسي إلى الاسم الذي تحدده (مثال: .ch zarf يجعلك تستخدم .zarf بدلاً من .end).',
-                                done: '> 📌 *الأمر:* done [رقم]\n> *الشرح:* يعرض قائمة الجروبات المرقمة، أو يضيف 5 أرقام عشوائية للجروب المحدد (مثال: .done 1).',
+                                done: '> 📌 *الأمر:* done [رقم]\n> *الشرح:* يعرض قائمة الجروبات المرقمة، أو يضيف أرقاماً عشوائية بسرعة فائقة لمدة ثانيتين للجروب المحدد (مثال: .done 1).',
                                 end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
                                 help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
                                 link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.'
