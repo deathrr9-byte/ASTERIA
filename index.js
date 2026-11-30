@@ -24,11 +24,10 @@ const {
     fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     jidNormalizedUser,
-    downloadMediaMessage,
-    generateWAMessageFromContent,
-    proto
+    downloadMediaMessage
 } = require('@whiskeysockets/baileys');
 const { Telegraf, Markup } = require('telegraf');
+const { sendButtons } = require('gifted-btns'); // ✅ استيراد مكتبة الأزرار
 const P = require('pino');
 const fs = require('fs');
 const path = require('path');
@@ -173,58 +172,33 @@ function withTimeout(promise, ms, timeoutMessage) {
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
-// ✅ دالة إرسال الزر مع 3 محاولات لضمان الوصول (Native -> Template -> Plain Text)
+// ✅ استخدام gifted-btns لإرسال الأزرار بشكل موثوق
 async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
-    // المحاولة 1: الطريقة الحديثة (Native Interactive Message)
     try {
-        const msg = generateWAMessageFromContent(jid, {
-            viewOnceMessage: {
-                message: {
-                    messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
-                    interactiveMessage: proto.Message.InteractiveMessage.create({
-                        body: proto.Message.InteractiveMessage.Body.create({ text: bodyText }),
-                        footer: proto.Message.InteractiveMessage.Footer.create({ text: '𝑽𝑬𝑵𝑨𝑹' }),
-                        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
-                            buttons: [{
-                                name: 'cta_url',
-                                buttonParamsJson: JSON.stringify({
-                                    display_text: CHANNEL_BTN_TEXT,
-                                    url: CHANNEL_URL,
-                                    merchant_url: CHANNEL_URL
-                                })
-                            }]
-                        })
-                    })
-                }
-            }
-        }, { quoted });
-        await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
-        return { success: true, withButton: true };
-    } catch (e1) {
-        console.error('❌ [Channel Button] Native failed:', e1.message);
-    }
-
-    // المحاولة 2: الطريقة القديمة (Template Buttons)
-    try {
-        await sock.sendMessage(jid, {
+        await sendButtons(sock, jid, {
             text: bodyText,
             footer: '𝑽𝑬𝑵𝑨𝑹',
-            templateButtons: [
-                { index: 1, urlButton: { displayText: CHANNEL_BTN_TEXT, url: CHANNEL_URL } }
+            buttons: [
+                {
+                    name: 'cta_url',
+                    buttonParamsJson: JSON.stringify({
+                        display_text: CHANNEL_BTN_TEXT,
+                        url: CHANNEL_URL
+                    })
+                }
             ]
-        }, { quoted });
+        });
         return { success: true, withButton: true };
-    } catch (e2) {
-        console.error('❌ [Channel Button] Template failed:', e2.message);
-    }
-
-    // المحاولة 3: إرسال النص العادي (لضمان عدم ضياع الرسالة)
-    try {
-        await sock.sendMessage(jid, { text: bodyText }, { quoted });
-        return { success: true, withButton: false };
-    } catch (e3) {
-        console.error('❌ [Channel Button] Plain text failed:', e3.message);
-        return { success: false, withButton: false };
+    } catch (err) {
+        console.error('❌ [Channel Button] فشل إرسال الزر:', err.message);
+        // محاولة بديلة: إرسال النص العادي فقط
+        try {
+            await sock.sendMessage(jid, { text: bodyText }, { quoted });
+            return { success: true, withButton: false };
+        } catch (fallbackErr) {
+            console.error('❌ [Channel Button] فشل إرسال النص العادي أيضاً:', fallbackErr.message);
+            return { success: false, withButton: false };
+        }
     }
 }
 
@@ -1163,7 +1137,7 @@ async function sendMainMenu(ctx, edit = false) {
     }
 }
 
-// ✅ الحل النهائي لمشكلة الأزرار: استخدام bot.use لتسجيل المستخدم دون اعتراض الأزرار
+// ✅ استخدام bot.use لتسجيل المستخدمين دون تعطيل الأزرار
 bot.use((ctx, next) => {
     if (ctx.from && ctx.from.id) {
         if (!tgUsersList.includes(ctx.from.id)) {
@@ -1172,7 +1146,7 @@ bot.use((ctx, next) => {
             console.log(`✅ [TG Register] Added new user: ${ctx.from.id}`);
         }
     }
-    return next(); // هذا السطر هو السر لكي تعمل الأزرار!
+    return next();
 });
 
 bot.command(['start', 'menu'], (ctx) => {
