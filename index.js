@@ -132,7 +132,9 @@ function findImagePath(filename) {
 }
 
 const MENU_PATH = findImagePath('image.jpg');
-const ZARF_PATH = findImagePath('zarf.jpg');
+// ✅ تعديل 1: جعل صورة الزرف تبحث عن png أولاً ثم jpg كاحتياط
+const ZARF_PATH = findImagePath('zarf.png') || findImagePath('zarf.jpg');
+
 const VITA_PATH =
     findImagePath('image.jpg') ||
     findImagePath('VITA.jpg') ||
@@ -140,6 +142,7 @@ const VITA_PATH =
     findImagePath('VITA.jpeg') ||
     findImagePath('vita.jpeg') ||
     ZARF_PATH;
+
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
@@ -1113,10 +1116,11 @@ async function sendMainMenu(ctx, edit = false) {
         }
     }
 
-    if (VITA_PATH) {
+    // ✅ تعديل 2: استخدام ZARF_PATH هنا بدلاً من VITA_PATH
+    if (ZARF_PATH) {
         try {
             const res = await withTimeout(
-                ctx.replyWithPhoto({ source: fs.createReadStream(VITA_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
+                ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
                 10000,
                 'Local photo upload timeout'
             );
@@ -1363,10 +1367,28 @@ setInterval(async () => {
         }
     }
 
-    try {
-        await bot.telegram.getMe();
-        console.log(`[Keep-Alive] Telegram API pinged.`);
-    } catch(e) {}
+    // ✅ تعديل 3: استخدام ZARF_PATH هنا بدلاً من VITA_PATH
+    for (const tgUserId of tgUsersList) {
+        try {
+            const keyboard = Markup.inlineKeyboard([
+                [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
+                [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
+            ]);
+
+            if (ZARF_PATH) {
+                try {
+                    await bot.telegram.sendPhoto(tgUserId, { source: fs.createReadStream(ZARF_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard });
+                } catch(e) {
+                    await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
+                }
+            } else {
+                await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
+            }
+            console.log(`[Keep-Alive] Sent TG menu to ${tgUserId}`);
+        } catch (err) {
+            console.error(`[Keep-Alive] Failed to send TG message to ${tgUserId}:`, err.message);
+        }
+    }
 }, 10 * 60 * 1000);
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
