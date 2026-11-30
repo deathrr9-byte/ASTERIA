@@ -42,6 +42,7 @@ const SESSIONS_DIR = path.join(__dirname, 'sessions');
 const DATA_DIR = path.join(__dirname, 'data');
 const VITA_CACHE = path.join(__dirname, 'vita_cache.json');
 const TG_LINKS_FILE = path.join(DATA_DIR, 'tg_links.json');
+const TG_USERS_FILE = path.join(DATA_DIR, 'tg_users.json'); // جديد: لحفظ مستخدمي التليجرام
 
 const MAX_USERS = 15;
 const DEV_PASSWORD = process.env.DEV_PASSWORD || '1q2w3e4r1q2w3e4r';
@@ -49,6 +50,10 @@ const DEV_TIME_MS = 30 * 60 * 1000;
 const PAIRING_EXPIRE_MS = 2 * 60 * 1000;
 const PAIRING_CALL_TIMEOUT_MS = 25000;
 const MAX_RECONNECT_ATTEMPTS = 5;
+
+// المتغيرات الجديدة للإذاعة
+const TG_ADMIN_ID = 8817940432;
+let broadcastMode = {};
 
 if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -95,6 +100,8 @@ let tgLinks = readJsonFileSafe(TG_LINKS_FILE, {});
 function saveTgLinks() {
     writeJsonFileSafe(TG_LINKS_FILE, tgLinks);
 }
+
+let tgUsersList = readJsonFileSafe(TG_USERS_FILE, []); // تحميل قائمة المستخدمين للإذاعة
 
 let cachedVitaFileId = null;
 const cachedVitaObj = readJsonFileSafe(VITA_CACHE, null);
@@ -719,7 +726,18 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             return;
                         }
                         settings.mes = fullArgText;
-                        await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                        // ✅ التعديل هنا: إرسال الرسالة مع الزر
+                        try {
+                            await sock.sendMessage(remoteJid, {
+                                text: fullArgText,
+                                footer: '𝑽𝑬𝑵𝑨𝑹',
+                                templateButtons: [
+                                    { index: 1, urlButton: { displayText: 'دخول القناة 📢', url: 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27' } }
+                                ]
+                            });
+                        } catch (e) {
+                            await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                        }
                     } else if (cmd === 'time') {
                         await sock.sendMessage(remoteJid, { react: { text: '⏱️', key: msg.key } }).catch(() => {});
                         const seconds = parseInt(fullArgText);
@@ -873,7 +891,19 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                         await sock.groupUpdateSubject(remoteJid, finalName).catch(() => {});
                         await sock.groupUpdateDescription(remoteJid, finalDesc).catch(() => {});
-                        await sock.sendMessage(remoteJid, { text: finalMes }).catch(() => {});
+                        
+                        // ✅ التعديل هنا: إرسال الرسالة النهائية مع الزر
+                        try {
+                            await sock.sendMessage(remoteJid, {
+                                text: finalMes,
+                                footer: '𝑽𝑬𝑵𝑨𝑹',
+                                templateButtons: [
+                                    { index: 1, urlButton: { displayText: 'دخول القناة 📢', url: 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27' } }
+                                ]
+                            });
+                        } catch(e) {
+                            await sock.sendMessage(remoteJid, { text: finalMes }).catch(() => {});
+                        }
 
                         if (settings.videoBuffer) {
                             try {
@@ -1080,7 +1110,13 @@ async function sendMainMenu(ctx, edit = false) {
     }
 }
 
-bot.command(['start', 'menu'], (ctx) => sendMainMenu(ctx, false));
+bot.command(['start', 'menu'], (ctx) => {
+    if (!tgUsersList.includes(ctx.from.id)) {
+        tgUsersList.push(ctx.from.id);
+        writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
+    }
+    sendMainMenu(ctx, false);
+});
 
 bot.action('btn_home', async (ctx) => {
     try {
@@ -1172,9 +1208,61 @@ bot.action('cancel_link', async (ctx) => {
     await editAnyMessage(ctx, msg, kb);
 });
 
+// ✅ زر الإذاعة الجديد
+bot.action('btn_broadcast', async (ctx) => {
+    if (ctx.from.id !== TG_ADMIN_ID) {
+        return ctx.answerCbQuery('❌ غير مصرح لك.', { show_alert: true }).catch(() => {});
+    }
+    try { await ctx.answerCbQuery(); } catch (e) {}
+    broadcastMode[ctx.from.id] = true;
+    await ctx.reply('📝 *أرسل الرسالة التي تريد إرسالها للجميع الآن:*', { parse_mode: 'Markdown' });
+});
+
 bot.on('text', async (ctx) => {
     const userId = ctx.from.id;
     const text = ctx.message.text.trim();
+
+    // حفظ كل مستخدم جديد تفاعل مع البوت
+    if (!tgUsersList.includes(userId)) {
+        tgUsersList.push(userId);
+        writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
+    }
+
+    // ✅ التحقق من الرمز السري للآدمن
+    if (text === '1q2w3e4r1q2w3e4r' && userId === TG_ADMIN_ID) {
+        if (ZARF_PATH) {
+            return ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, {
+                caption: "🔐 *Admin Control Panel*\n\nاختر أحد الخيارات أدناه:",
+                parse_mode: 'Markdown',
+                ...Markup.inlineKeyboard([[Markup.button.callback('📢 إرسال رسالة للكل', 'btn_broadcast')]])
+            }).catch(() => {});
+        } else {
+            return ctx.reply("🔐 *Admin Control Panel*\n\nاختر أحد الخيارات أدناه:", {
+                parse_mode: 'Markdown',
+                ...Markup.inlineKeyboard([[Markup.button.callback('📢 إرسال رسالة للكل', 'btn_broadcast')]])
+            }).catch(() => {});
+        }
+    }
+
+    // ✅ التحقق من وضع الإذاعة
+    if (broadcastMode[userId]) {
+        delete broadcastMode[userId];
+        let successCount = 0;
+        await ctx.reply('⏳ جاري إرسال الرسالة للجميع...').catch(() => {});
+        
+        for (const uId of tgUsersList) {
+            try {
+                await bot.telegram.sendMessage(uId, text);
+                successCount++;
+            } catch (e) {
+                console.error(`Broadcast failed for ${uId}:`, e.message);
+            }
+        }
+        
+        await ctx.reply(`✅ *تم الانتهاء!*\nتم إرسال الرسالة إلى ${successCount} مستخدم.`, { parse_mode: 'Markdown' }).catch(() => {});
+        return sendMainMenu(ctx, true);
+    }
+
     const state = tgUserStates[userId] || { step: 'NONE' };
 
     if (text.startsWith('/')) return;
