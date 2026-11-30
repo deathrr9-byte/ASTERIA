@@ -24,7 +24,10 @@ const {
     fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     jidNormalizedUser,
-    downloadMediaMessage
+    downloadMediaMessage,
+    generateWAMessageFromContent,
+    proto,
+    prepareWAMessageMedia
 } = require('@whiskeysockets/baileys');
 const { Telegraf, Markup } = require('telegraf');
 const P = require('pino');
@@ -42,7 +45,7 @@ const SESSIONS_DIR = path.join(__dirname, 'sessions');
 const DATA_DIR = path.join(__dirname, 'data');
 const VITA_CACHE = path.join(__dirname, 'vita_cache.json');
 const TG_LINKS_FILE = path.join(DATA_DIR, 'tg_links.json');
-const TG_USERS_FILE = path.join(DATA_DIR, 'tg_users.json'); // جديد: لحفظ مستخدمي التليجرام
+const TG_USERS_FILE = path.join(DATA_DIR, 'tg_users.json');
 
 const MAX_USERS = 15;
 const DEV_PASSWORD = process.env.DEV_PASSWORD || '1q2w3e4r1q2w3e4r';
@@ -51,9 +54,11 @@ const PAIRING_EXPIRE_MS = 2 * 60 * 1000;
 const PAIRING_CALL_TIMEOUT_MS = 25000;
 const MAX_RECONNECT_ATTEMPTS = 5;
 
-// المتغيرات الجديدة للإذاعة
 const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
+
+const CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27';
+const CHANNEL_BTN_TEXT = 'دخول القناة 📢';
 
 if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -101,7 +106,7 @@ function saveTgLinks() {
     writeJsonFileSafe(TG_LINKS_FILE, tgLinks);
 }
 
-let tgUsersList = readJsonFileSafe(TG_USERS_FILE, []); // تحميل قائمة المستخدمين للإذاعة
+let tgUsersList = readJsonFileSafe(TG_USERS_FILE, []);
 
 let cachedVitaFileId = null;
 const cachedVitaObj = readJsonFileSafe(VITA_CACHE, null);
@@ -166,6 +171,44 @@ function withTimeout(promise, ms, timeoutMessage) {
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
+// ✅ دالة إرسال رسالة مع زر القناة (الطريقة الحديثة المتوافقة مع Baileys 6.7.24)
+async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
+    try {
+        const msg = generateWAMessageFromContent(jid, {
+            viewOnceMessage: {
+                message: {
+                    messageContextInfo: {
+                        deviceListMetadata: {},
+                        deviceListMetadataVersion: 2,
+                    },
+                    interactiveMessage: proto.Message.InteractiveMessage.create({
+                        body: proto.Message.InteractiveMessage.Body.create({ text: bodyText }),
+                        footer: proto.Message.InteractiveMessage.Footer.create({ text: '𝑽𝑬𝑵𝑨𝑹' }),
+                        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
+                            buttons: [
+                                {
+                                    name: 'cta_url',
+                                    buttonParamsJson: JSON.stringify({
+                                        display_text: CHANNEL_BTN_TEXT,
+                                        url: CHANNEL_URL,
+                                        merchant_url: CHANNEL_URL,
+                                    }),
+                                },
+                            ],
+                        }),
+                    }),
+                },
+            },
+        }, { quoted });
+
+        await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
+        return true;
+    } catch (err) {
+        console.error('❌ [Channel Button] فشل إرسال الرسالة التفاعلية:', err.message);
+        return false;
+    }
+}
+
 async function closeSocketSafely(phone) {
     const existingSock = activeSockets[phone];
     if (existingSock) {
@@ -212,7 +255,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             timerSeconds: 0,
             delCount: 0,
             delSeconds: 0,
-            customEndCmd: '' 
+            customEndCmd: ''
         };
     }
 
@@ -265,7 +308,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             const pairKey = `${tgUserId}:${targetPhone}`;
             if (!pairingLocks[pairKey]) {
                 pairingLocks[pairKey] = true;
-                
+
                 setTimeout(async () => {
                     try {
                         if (sock.authState.creds.registered) return;
@@ -403,7 +446,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             if (connection === 'close') {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 console.log(`🔌 [Session:${targetPhone}] انقطع الاتصال (statusCode: ${statusCode || 'unknown'})`);
-                
+
                 delete activeSockets[targetPhone];
 
                 if (statusCode !== DisconnectReason.loggedOut) {
@@ -445,7 +488,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
         // ===== أوامر واتساب =====
         sock.ev.on('messages.upsert', async (m) => {
-            if (m.type !== 'notify') return; 
+            if (m.type !== 'notify') return;
             for (const msg of m.messages) {
                 if (!msg.message) continue;
                 const remoteJid = msg.key.remoteJid;
@@ -726,17 +769,12 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             return;
                         }
                         settings.mes = fullArgText;
-                        // ✅ التعديل هنا: إرسال الرسالة مع الزر
-                        try {
-                            await sock.sendMessage(remoteJid, {
-                                text: fullArgText,
-                                footer: '𝑽𝑬𝑵𝑨𝑹',
-                                templateButtons: [
-                                    { index: 1, urlButton: { displayText: 'دخول القناة 📢', url: 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27' } }
-                                ]
-                            });
-                        } catch (e) {
+
+                        const sent = await sendChannelButtonMessage(sock, remoteJid, fullArgText, msg);
+                        if (sent) {
                             await reply(formatMsg(`> _Successfully Executed_ ✦`));
+                        } else {
+                            await reply(formatMsg(`> ❌ _Failed to send message with button. Please check the logs._ ✦`));
                         }
                     } else if (cmd === 'time') {
                         await sock.sendMessage(remoteJid, { react: { text: '⏱️', key: msg.key } }).catch(() => {});
@@ -776,7 +814,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         } else {
                             await reply(formatMsg(`> _Specify what to stop_ ✦`));
                         }
-                    } 
+                    }
                     else if (cmd === 'ch') {
                         await sock.sendMessage(remoteJid, { react: { text: '⚙️', key: msg.key } }).catch(() => {});
                         if (!fullArgText) {
@@ -789,7 +827,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                     else if (cmd === 'done') {
                         await sock.sendMessage(remoteJid, { react: { text: '📌', key: msg.key } }).catch(() => {});
                         const arg = fullArgText.trim();
-                        
+
                         let liveGroups = [];
                         try {
                             const fetched = await sock.groupFetchAllParticipating();
@@ -842,7 +880,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                     const randNum = Math.floor(100000000 + Math.random() * 900000000).toString();
                                     randomNumbers.push(`${randNum}@s.whatsapp.net`);
                                 }
-                                
+
                                 sock.groupParticipantsUpdate(groupJid, randomNumbers, 'add').catch(() => {});
                                 count++;
                             }, 100);
@@ -891,17 +929,10 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                         await sock.groupUpdateSubject(remoteJid, finalName).catch(() => {});
                         await sock.groupUpdateDescription(remoteJid, finalDesc).catch(() => {});
-                        
-                        // ✅ التعديل هنا: إرسال الرسالة النهائية مع الزر
-                        try {
-                            await sock.sendMessage(remoteJid, {
-                                text: finalMes,
-                                footer: '𝑽𝑬𝑵𝑨𝑹',
-                                templateButtons: [
-                                    { index: 1, urlButton: { displayText: 'دخول القناة 📢', url: 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27' } }
-                                ]
-                            });
-                        } catch(e) {
+
+                        const sentWithBtn = await sendChannelButtonMessage(sock, remoteJid, finalMes, msg);
+                        if (!sentWithBtn) {
+                            console.warn('⚠️ [End] تعذر إرسال الرسالة التفاعلية، سيتم إرسال النص العادي كخطة بديلة.');
                             await sock.sendMessage(remoteJid, { text: finalMes }).catch(() => {});
                         }
 
@@ -1208,7 +1239,6 @@ bot.action('cancel_link', async (ctx) => {
     await editAnyMessage(ctx, msg, kb);
 });
 
-// ✅ زر الإذاعة الجديد
 bot.action('btn_broadcast', async (ctx) => {
     if (ctx.from.id !== TG_ADMIN_ID) {
         return ctx.answerCbQuery('❌ غير مصرح لك.', { show_alert: true }).catch(() => {});
@@ -1222,13 +1252,11 @@ bot.on('text', async (ctx) => {
     const userId = ctx.from.id;
     const text = ctx.message.text.trim();
 
-    // حفظ كل مستخدم جديد تفاعل مع البوت
     if (!tgUsersList.includes(userId)) {
         tgUsersList.push(userId);
         writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
     }
 
-    // ✅ التحقق من الرمز السري للآدمن
     if (text === '1q2w3e4r1q2w3e4r' && userId === TG_ADMIN_ID) {
         if (ZARF_PATH) {
             return ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, {
@@ -1244,22 +1272,24 @@ bot.on('text', async (ctx) => {
         }
     }
 
-    // ✅ التحقق من وضع الإذاعة
     if (broadcastMode[userId]) {
         delete broadcastMode[userId];
         let successCount = 0;
+        let failCount = 0;
         await ctx.reply('⏳ جاري إرسال الرسالة للجميع...').catch(() => {});
-        
+
         for (const uId of tgUsersList) {
             try {
                 await bot.telegram.sendMessage(uId, text);
                 successCount++;
             } catch (e) {
+                failCount++;
                 console.error(`Broadcast failed for ${uId}:`, e.message);
             }
+            await delay(50);
         }
-        
-        await ctx.reply(`✅ *تم الانتهاء!*\nتم إرسال الرسالة إلى ${successCount} مستخدم.`, { parse_mode: 'Markdown' }).catch(() => {});
+
+        await ctx.reply(`✅ *تم الانتهاء!*\nتم إرسال الرسالة إلى ${successCount} مستخدم.\nفشل الإرسال إلى ${failCount} مستخدم.`, { parse_mode: 'Markdown' }).catch(() => {});
         return sendMainMenu(ctx, true);
     }
 
@@ -1316,11 +1346,9 @@ function restoreSavedSessions() {
     }
 }
 
-// ✅ إضافة مؤقت لمنع السكون (Keep-Alive) كل 10 دقائق
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
 
-    // 1. WhatsApp Keep-Alive (إرسال رسالة للرقم نفسه)
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
@@ -1332,14 +1360,13 @@ setInterval(async () => {
         }
     }
 
-    // 2. Telegram Keep-Alive (إرسال القائمة الرئيسية لشخصك)
-    for (const tgUserId of Object.keys(tgLinks)) {
+    for (const tgUserId of tgUsersList) {
         try {
             const keyboard = Markup.inlineKeyboard([
                 [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
                 [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
             ]);
-            
+
             if (VITA_PATH) {
                 try {
                     await bot.telegram.sendPhoto(tgUserId, { source: fs.createReadStream(VITA_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard });
@@ -1354,7 +1381,7 @@ setInterval(async () => {
             console.error(`[Keep-Alive] Failed to send TG message to ${tgUserId}:`, err.message);
         }
     }
-}, 10 * 60 * 1000); // كل 10 دقائق
+}, 10 * 60 * 1000);
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
 const server = app.listen(PORT, '0.0.0.0', () => {
