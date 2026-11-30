@@ -24,10 +24,7 @@ const {
     fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore,
     jidNormalizedUser,
-    downloadMediaMessage,
-    generateWAMessageFromContent,
-    proto,
-    prepareWAMessageMedia
+    downloadMediaMessage
 } = require('@whiskeysockets/baileys');
 const { Telegraf, Markup } = require('telegraf');
 const P = require('pino');
@@ -107,6 +104,9 @@ function saveTgLinks() {
 }
 
 let tgUsersList = readJsonFileSafe(TG_USERS_FILE, []);
+function saveTgUsers() {
+    writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
+}
 
 let cachedVitaFileId = null;
 const cachedVitaObj = readJsonFileSafe(VITA_CACHE, null);
@@ -171,40 +171,25 @@ function withTimeout(promise, ms, timeoutMessage) {
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
-// ✅ دالة إرسال رسالة مع زر القناة (الطريقة الحديثة المتوافقة مع Baileys 6.7.24)
+// ✅ إصلاح دالة إرسال الزر: طريقة متوافقة مع إصدارك + سجل أخطاء حقيقي
 async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
     try {
-        const msg = generateWAMessageFromContent(jid, {
-            viewOnceMessage: {
-                message: {
-                    messageContextInfo: {
-                        deviceListMetadata: {},
-                        deviceListMetadataVersion: 2,
-                    },
-                    interactiveMessage: proto.Message.InteractiveMessage.create({
-                        body: proto.Message.InteractiveMessage.Body.create({ text: bodyText }),
-                        footer: proto.Message.InteractiveMessage.Footer.create({ text: '𝑽𝑬𝑵𝑨𝑹' }),
-                        nativeFlowMessage: proto.Message.InteractiveMessage.NativeFlowMessage.create({
-                            buttons: [
-                                {
-                                    name: 'cta_url',
-                                    buttonParamsJson: JSON.stringify({
-                                        display_text: CHANNEL_BTN_TEXT,
-                                        url: CHANNEL_URL,
-                                        merchant_url: CHANNEL_URL,
-                                    }),
-                                },
-                            ],
-                        }),
-                    }),
-                },
-            },
+        await sock.sendMessage(jid, {
+            text: bodyText,
+            footer: '𝑽𝑬𝑵𝑨𝑹',
+            templateButtons: [
+                { index: 1, urlButton: { displayText: CHANNEL_BTN_TEXT, url: CHANNEL_URL } }
+            ]
         }, { quoted });
-
-        await sock.relayMessage(jid, msg.message, { messageId: msg.key.id });
         return true;
     } catch (err) {
-        console.error('❌ [Channel Button] فشل إرسال الرسالة التفاعلية:', err.message);
+        console.error('❌ [Channel Button] فشل إرسال الزر الحقيقي:', err.message || err);
+        // محاولة ثانية: إرسال الرسالة العادية فقط
+        try {
+            await sock.sendMessage(jid, { text: bodyText }, { quoted });
+        } catch (fallbackErr) {
+            console.error('❌ [Channel Button] فشل إرسال حتى النص العادي:', fallbackErr.message);
+        }
         return false;
     }
 }
@@ -768,13 +753,13 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             await reply(formatMsg(`> _Please provide a message_ ✦`));
                             return;
                         }
-                        settings.mes = fullArgText;
-
+                        
                         const sent = await sendChannelButtonMessage(sock, remoteJid, fullArgText, msg);
                         if (sent) {
+                            settings.mes = fullArgText;
                             await reply(formatMsg(`> _Successfully Executed_ ✦`));
                         } else {
-                            await reply(formatMsg(`> ❌ _Failed to send message with button. Please check the logs._ ✦`));
+                            await reply(formatMsg(`> ❌ _فشل إرسال الرسالة مع الزر. تحقق من السجلات._ ✦`));
                         }
                     } else if (cmd === 'time') {
                         await sock.sendMessage(remoteJid, { react: { text: '⏱️', key: msg.key } }).catch(() => {});
@@ -1141,12 +1126,22 @@ async function sendMainMenu(ctx, edit = false) {
     }
 }
 
-bot.command(['start', 'menu'], (ctx) => {
-    if (!tgUsersList.includes(ctx.from.id)) {
-        tgUsersList.push(ctx.from.id);
-        writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
+// ✅ إضافة المستخدمين تلقائياً في أي تفاعل
+function registerUser(userId) {
+    if (!tgUsersList.includes(userId)) {
+        tgUsersList.push(userId);
+        saveTgUsers();
+        console.log(`✅ [TG Register] مستخدم جديد أضيف لقائمة البث: ${userId}`);
     }
+}
+
+bot.command(['start', 'menu'], (ctx) => {
+    registerUser(ctx.from.id);
     sendMainMenu(ctx, false);
+});
+
+bot.on('callback_query', (ctx) => {
+    registerUser(ctx.from.id);
 });
 
 bot.action('btn_home', async (ctx) => {
@@ -1158,6 +1153,7 @@ bot.action('btn_home', async (ctx) => {
 });
 
 bot.action('btn_link', async (ctx) => {
+    registerUser(ctx.from.id);
     const userId = ctx.from.id;
 
     if (Object.keys(activeSockets).length >= MAX_USERS) {
@@ -1179,6 +1175,7 @@ bot.action('btn_link', async (ctx) => {
 });
 
 bot.action('btn_status', async (ctx) => {
+    registerUser(ctx.from.id);
     try {
         await ctx.answerCbQuery();
     } catch (e) {}
@@ -1198,6 +1195,7 @@ bot.action('btn_status', async (ctx) => {
 });
 
 bot.action('btn_help', async (ctx) => {
+    registerUser(ctx.from.id);
     try {
         await ctx.answerCbQuery();
     } catch (e) {}
@@ -1249,13 +1247,10 @@ bot.action('btn_broadcast', async (ctx) => {
 });
 
 bot.on('text', async (ctx) => {
+    registerUser(ctx.from.id); // ✅ تسجيل المستخدم فوراً
+
     const userId = ctx.from.id;
     const text = ctx.message.text.trim();
-
-    if (!tgUsersList.includes(userId)) {
-        tgUsersList.push(userId);
-        writeJsonFileSafe(TG_USERS_FILE, tgUsersList);
-    }
 
     if (text === '1q2w3e4r1q2w3e4r' && userId === TG_ADMIN_ID) {
         if (ZARF_PATH) {
@@ -1278,18 +1273,24 @@ bot.on('text', async (ctx) => {
         let failCount = 0;
         await ctx.reply('⏳ جاري إرسال الرسالة للجميع...').catch(() => {});
 
-        for (const uId of tgUsersList) {
+        // إرسال متوازي أسرع وأكثر أماناً
+        const promises = tgUsersList.map(async (uId) => {
             try {
                 await bot.telegram.sendMessage(uId, text);
                 successCount++;
             } catch (e) {
                 failCount++;
-                console.error(`Broadcast failed for ${uId}:`, e.message);
+                if (e.response && e.response.error_code === 403) {
+                    // حظر البوت أو حذف الحساب: نقوم بإزالة الآيدي
+                    tgUsersList = tgUsersList.filter(id => id !== uId);
+                }
             }
-            await delay(50);
-        }
+        });
 
-        await ctx.reply(`✅ *تم الانتهاء!*\nتم إرسال الرسالة إلى ${successCount} مستخدم.\nفشل الإرسال إلى ${failCount} مستخدم.`, { parse_mode: 'Markdown' }).catch(() => {});
+        await Promise.all(promises);
+        saveTgUsers(); // حفظ القائمة النظيفة
+
+        await ctx.reply(`✅ *تم الانتهاء!*\nتم إرسال الرسالة إلى ${successCount} مستخدم.\nفشل الإرسال إلى ${failCount} مستخدم (تم حذف المحظورين).`, { parse_mode: 'Markdown' }).catch(() => {});
         return sendMainMenu(ctx, true);
     }
 
@@ -1346,41 +1347,25 @@ function restoreSavedSessions() {
     }
 }
 
+// ✅ Keep-Alive محسن: يرسل Presence بدلاً من رسائل حقيقية
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
-
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
-                await sock.sendMessage(sock.user.id, { text: '⚡ Keep-Alive: البوت يعمل بشكل طبيعي.' });
-                console.log(`[Keep-Alive] Sent WA message to +${phone}`);
+                await sock.sendPresenceUpdate('available');
+                console.log(`[Keep-Alive] Sent WA presence to +${phone}`);
             }
         } catch (err) {
-            console.error(`[Keep-Alive] Failed to send WA message to +${phone}:`, err.message);
+            console.error(`[Keep-Alive] Failed to send presence to +${phone}:`, err.message);
         }
     }
 
-    for (const tgUserId of tgUsersList) {
-        try {
-            const keyboard = Markup.inlineKeyboard([
-                [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
-                [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
-            ]);
-
-            if (VITA_PATH) {
-                try {
-                    await bot.telegram.sendPhoto(tgUserId, { source: fs.createReadStream(VITA_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard });
-                } catch(e) {
-                    await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
-                }
-            } else {
-                await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
-            }
-            console.log(`[Keep-Alive] Sent TG menu to ${tgUserId}`);
-        } catch (err) {
-            console.error(`[Keep-Alive] Failed to send TG message to ${tgUserId}:`, err.message);
-        }
-    }
+    // إبقاء تيليجرام مستيقظاً ولكن بدون إرسال رسائل للمستخدمين
+    try {
+        await bot.telegram.getMe();
+        console.log(`[Keep-Alive] Telegram API pinged.`);
+    } catch(e) {}
 }, 10 * 60 * 1000);
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
