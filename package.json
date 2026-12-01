@@ -14,6 +14,6 @@
     "telegraf": "^4.16.3"
   },
   "overrides": {
-    "libsignal": "npm:@whiskeysockets/libsignal@^2.0.1"
+    "libsignal": "https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/1c30d7d7e76a3b0aa120b04dc6a26f5a12dccf67"
   }
 }
