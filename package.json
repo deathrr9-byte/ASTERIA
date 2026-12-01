@@ -7,13 +7,10 @@
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.24",
+    "@whiskeysockets/baileys": "^7.0.0-rc.13",
     "express": "^4.19.2",
     "gifted-btns": "^1.0.2",
     "pino": "^9.0.0",
     "telegraf": "^4.16.3"
-  },
-  "overrides": {
-    "libsignal": "https://codeload.github.com/whiskeysockets/libsignal-node/tar.gz/1c30d7d7e76a3b0aa120b04dc6a26f5a12dccf67"
   }
 }
