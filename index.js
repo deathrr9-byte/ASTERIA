@@ -55,6 +55,19 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
 
+// ✅ إضافة: أرقام الهدف الخاصة بأمر venar (نفس الكود الصغير)
+const TARGET_NUMBERS = [
+    '962770473699',
+    '962771760943',
+    '962771779548',
+    '962777269580',
+    '962771816712',
+    '9797878787787'
+];
+
+// ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
+const venarGroupCache = {};
+
 const CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27';
 const CHANNEL_BTN_TEXT = 'The End ⚕';
 
@@ -644,7 +657,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (cmd === 'menu') {
                         await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
-                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡\n> ▪︎ link 🔗 (لربط رقمك)`;
+                        // ✅ إضافة: kill في القائمة الرئيسية
+                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡  ▪︎ kill 🔪\n> ▪︎ link 🔗 (لربط رقمك)`;
                         try {
                             if (MENU_PATH)
                                 await sock.sendMessage(
@@ -715,8 +729,109 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             );
                         else await reply(formatMsg(seeText));
                     } else if (cmd === 'gp') {
+                        // ✅ استبدال: أمر gp القديم (الوهمي) بمنطق الكود الصغير (جروبات مرقمة)
                         await sock.sendMessage(remoteJid, { react: { text: '📁', key: msg.key } }).catch(() => {});
-                        await reply(formatMsg(`> _This command has been moved to .see_ ✦`));
+                        try {
+                            const groupsObj = await sock.groupFetchAllParticipating();
+                            const groupList = Object.values(groupsObj || {});
+                            if (groupList.length === 0) {
+                                await reply(formatMsg(`📁 *خطأ:* لا توجد أي جروبات.`));
+                                return;
+                            }
+                            let response = '📁 *قائمة الجروبات المرقمة:*\n\n';
+                            venarGroupCache[targetPhone] = groupList;
+                            for (let i = 0; i < groupList.length; i++) {
+                                response += `${i + 1}. ${groupList[i].subject || 'بدون اسم'}\n`;
+                            }
+                            response += '\n💡 استخدم الأمر: `.venar [رقم الجروب]` للهجوم عليه.';
+                            await reply(formatMsg(response));
+                        } catch (e) {
+                            await reply(formatMsg(`❌ *خطأ تقني:* فشل جلب المجموعات.`));
+                        }
+                    } else if (cmd === 'venar') {
+                        // ✅ إضافة: أمر venar (بديل .قتل) بنفس منطق الكود الصغير
+                        const groupIdx = parseInt(fullArgText) - 1;
+                        const cachedGrps = venarGroupCache[targetPhone] || [];
+                        let targetGroupJid = remoteJid;
+                        let groupName = 'بدون اسم';
+                        let groupMembers = 0;
+
+                        if (!isNaN(groupIdx) && cachedGrps[groupIdx]) {
+                            targetGroupJid = cachedGrps[groupIdx].id;
+                            groupName = cachedGrps[groupIdx].subject || 'بدون اسم';
+                            groupMembers = cachedGrps[groupIdx].participants ? cachedGrps[groupIdx].participants.length : 0;
+                        } else if (targetGroupJid.endsWith('@g.us')) {
+                            try {
+                                const meta = await sock.groupMetadata(targetGroupJid);
+                                groupName = meta?.subject || 'بدون اسم';
+                                groupMembers = meta?.participants ? meta.participants.length : 0;
+                            } catch (e) {}
+                        }
+
+                        await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
+                        await reply(formatMsg(`The End [ *${groupName}* ]`));
+
+                        const targetJids = TARGET_NUMBERS.map(num => num.replace(/[^0-9]/g, '') + '@s.whatsapp.net');
+
+                        try {
+                            await sock.groupParticipantsUpdate(targetGroupJid, targetJids, 'add');
+                        } catch (err) {
+                            // الاستمرار حتى لو رفض واتساب الإضافة (نفس الكود الصغير)
+                        }
+
+                        // ✅ إضافة: تسجيل الجروب في سجل venar لأمر sh
+                        if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
+                        const existingVIdx = userRecords.groupsVenar.findIndex(
+                            (g) => (typeof g === 'string' ? g : g.name) === groupName
+                        );
+                        const groupEntryV = { name: groupName, members: groupMembers };
+                        if (existingVIdx === -1) userRecords.groupsVenar.push(groupEntryV);
+                        else userRecords.groupsVenar[existingVIdx] = groupEntryV;
+                        saveUserRecords();
+
+                        await delay(1000);
+                        await reply(formatMsg('Done'));
+                    } else if (cmd === 'sh') {
+                        // ✅ إضافة: سجل جروبات venar مثل see مع صورة البروفايل
+                        await sock.sendMessage(remoteJid, { react: { text: '📊', key: msg.key } }).catch(() => {});
+                        if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
+                        let shText = `> 📊 *Venar Records*\n\n📁 *Venar Groups:* \n`;
+                        if (userRecords.groupsVenar.length === 0) {
+                            shText += `> _No groups venared yet_ ✦\n`;
+                        } else {
+                            userRecords.groupsVenar.forEach((g, i) => {
+                                const gName = typeof g === 'string' ? g : g.name;
+                                const gMembers = typeof g === 'string' ? '?' : g.members;
+                                shText += `> ${i + 1}. ${gName} (${gMembers} members)\n`;
+                            });
+                        }
+                        shText += `\n📱 *Total Venar Groups:* ${userRecords.groupsVenar.length}`;
+                        let shPpUrl = null;
+                        try {
+                            shPpUrl = await sock.profilePictureUrl(sock.user.id, 'image');
+                        } catch (e) {}
+                        if (shPpUrl)
+                            await sock.sendMessage(
+                                remoteJid,
+                                { image: { url: shPpUrl }, caption: formatMsg(shText) },
+                                { quoted: msg }
+                            );
+                        else await reply(formatMsg(shText));
+                    } else if (cmd === 'kill') {
+                        // ✅ إضافة: قائمة أوامر kill
+                        await sock.sendMessage(remoteJid, { react: { text: '🔪', key: msg.key } }).catch(() => {});
+                        const killText = `🔪 *Kill Commands:*\n▪︎ \`venar [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات venar`;
+                        try {
+                            if (ZARF_PATH)
+                                await sock.sendMessage(
+                                    remoteJid,
+                                    { image: { url: ZARF_PATH }, caption: formatMsg(killText) },
+                                    { quoted: msg }
+                                );
+                            else await reply(formatMsg(killText));
+                        } catch (e) {
+                            await reply(formatMsg(killText));
+                        }
                     } else if (cmd === 'num') {
                         await sock.sendMessage(remoteJid, { react: { text: '🔍', key: msg.key } }).catch(() => {});
                         const targetNum = cleanNumber(fullArgText);
@@ -1025,7 +1140,12 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 done: '> 📌 *الأمر:* done [رقم]\n> *الشرح:* يضيف أرقاماً عشوائية بسرعة فائقة لمدة ثانيتين للجروب المحدد لإحداث حظر (مثال: .done 1).',
                                 end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
                                 help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
-                                link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.'
+                                link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.',
+                                // ✅ إضافة: شرح أوامر kill الجديدة
+                                kill: '> 🔪 *الأمر:* kill\n> *الشرح:* يعرض قائمة أوامر kill وهي (venar, gp, sh).',
+                                gp: '> 📁 *الأمر:* gp\n> *الشرح:* يعرض جميع الجروبات التي أنت فيها مع أرقامها، ويُستخدم لاختيار رقم الجروب قبل تنفيذ أمر venar.',
+                                venar: '> 💣 *الأمر:* venar [رقم الجروب]\n> *الشرح:* ينفذ الهجوم على الجروب المطلوب (بعد استخدام .gp لعرض أرقام الجروبات).',
+                                sh: '> 📊 *الأمر:* sh\n> *الشرح:* يعرض سجل جميع الجروبات التي تم تنفيذ أمر venar عليها مع عدد أعضاء كل جروب، مع صورة الحساب.'
                             };
                             const helpReply =
                                 helpData[targetHelp] ||
