@@ -34,7 +34,7 @@ const path = require('path');
 
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
-const TG_TOKEN = process.env.TG_TOKEN || '9106220573:AAEGpTjC0-BLHglUDRrlM9pEopekBGSWQuk';
+const TG_TOKEN = process.env.TG_TOKEN || '9220366889:AAEtEgbHguo8NrU-pPgigUkEe0VzhBwEdBU';
 const bot = new Telegraf(TG_TOKEN);
 
 const VITA_URL = process.env.VITA_URL || '';
@@ -56,7 +56,7 @@ const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
 
 const CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27';
-const CHANNEL_BTN_TEXT = 'دخول القناة 📢';
+const CHANNEL_BTN_TEXT = 'The End ⚕';
 
 if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
