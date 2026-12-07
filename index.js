@@ -68,7 +68,7 @@ const TARGET_NUMBERS = [
 // ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
 const venarGroupCache = {};
 
-const CHANNEL_URL = 'https://whatsapp.com/channel/0029VbEFKJGJP212SFp71v27';
+const CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb9I3di59PwLmi01ug2Y';
 const CHANNEL_BTN_TEXT = 'The End ⚕';
 
 if (!fs.existsSync(SESSIONS_DIR)) fs.mkdirSync(SESSIONS_DIR, { recursive: true });
