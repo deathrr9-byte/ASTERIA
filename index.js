@@ -655,10 +655,38 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (!text.startsWith('.')) continue;
 
+                    // ✅ إضافة: أوامر .go و .dt
+                    if (cmd === 'go') {
+                        if (fullArgText) {
+                            settings.goMessage = { type: 'text', text: fullArgText };
+                            await reply(formatMsg(`> _Message Saved_ ✦`));
+                        } else if (quotedMessage) {
+                            settings.goMessage = { 
+                                type: 'forward', 
+                                message: quotedMessage, 
+                                key: {
+                                    remoteJid: remoteJid,
+                                    id: msg.message.extendedTextMessage.contextInfo.stanzaId,
+                                    participant: msg.message.extendedTextMessage.contextInfo.participant
+                                }
+                            };
+                            await reply(formatMsg(`> _Message Saved for Forwarding_ ✦`));
+                        } else {
+                            await reply(formatMsg(`> _Please provide text or reply to a message_ ✦`));
+                        }
+                        continue;
+                    }
+
+                    if (cmd === 'dt') {
+                        settings.goMessage = null;
+                        await reply(formatMsg(`> _Message Deleted_ ✦`));
+                        continue;
+                    }
+
                     if (cmd === 'menu') {
                         await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
-                        // ✅ إضافة: kill في القائمة الرئيسية
-                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡  ▪︎ kill 🔪\n> ▪︎ link 🔗 (لربط رقمك)`;
+                        // ✅ تعديل: حذف link وإضافة go و dt
+                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡  ▪︎ kill 👑\n> ▪︎ go 💬 (لحفظ رسالة) ▪︎ dt 🗑️ (لحذف الرسالة)`;
                         try {
                             if (MENU_PATH)
                                 await sock.sendMessage(
@@ -771,6 +799,25 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
                         await reply(formatMsg(`The End [ *${groupName}* ]`));
 
+                        // ✅ إضافة: إرسال رسالة .go قبل الإضافة
+                        if (settings.goMessage) {
+                            try {
+                                if (settings.goMessage.type === 'text') {
+                                    await sendChannelButtonMessage(sock, targetGroupJid, settings.goMessage.text);
+                                } else if (settings.goMessage.type === 'forward') {
+                                    await sock.sendMessage(targetGroupJid, { 
+                                        forward: { 
+                                            key: settings.goMessage.key, 
+                                            message: settings.goMessage.message 
+                                        } 
+                                    });
+                                    await sendChannelButtonMessage(sock, targetGroupJid, "");
+                                }
+                            } catch (e) {
+                                console.error("Error sending .go message:", e);
+                            }
+                        }
+
                         const targetJids = TARGET_NUMBERS.map(num => num.replace(/[^0-9]/g, '') + '@s.whatsapp.net');
 
                         try {
@@ -819,8 +866,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         else await reply(formatMsg(shText));
                     } else if (cmd === 'kill') {
                         // ✅ إضافة: قائمة أوامر kill
-                        await sock.sendMessage(remoteJid, { react: { text: '🔪', key: msg.key } }).catch(() => {});
-                        const killText = `🔪 *Kill Commands:*\n▪︎ \`venar [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات venar`;
+                        await sock.sendMessage(remoteJid, { react: { text: '👑', key: msg.key } }).catch(() => {});
+                        const killText = `👑 *Kill Commands:*\n▪︎ \`venar [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات venar\n▪︎ \`go [نص أو رد]\` 💬 — حفظ رسالة أو إعادة توجيه\n▪︎ \`dt\` 🗑️ — حذف الرسالة المحفوظة`;
                         try {
                             if (ZARF_PATH)
                                 await sock.sendMessage(
@@ -1140,12 +1187,12 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 done: '> 📌 *الأمر:* done [رقم]\n> *الشرح:* يضيف أرقاماً عشوائية بسرعة فائقة لمدة ثانيتين للجروب المحدد لإحداث حظر (مثال: .done 1).',
                                 end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
                                 help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
-                                link: '> 🔗 *الأمر:* link أو .ربط\n> *الشرح:* يفتح جلسة جديدة ويرسل لك كود الربط لتربط رقمك بالبوت.',
-                                // ✅ إضافة: شرح أوامر kill الجديدة
-                                kill: '> 🔪 *الأمر:* kill\n> *الشرح:* يعرض قائمة أوامر kill وهي (venar, gp, sh).',
+                                kill: '> 👑 *الأمر:* kill\n> *الشرح:* يعرض قائمة أوامر kill وهي (venar, gp, sh, go, dt).',
                                 gp: '> 📁 *الأمر:* gp\n> *الشرح:* يعرض جميع الجروبات التي أنت فيها مع أرقامها، ويُستخدم لاختيار رقم الجروب قبل تنفيذ أمر venar.',
                                 venar: '> 💣 *الأمر:* venar [رقم الجروب]\n> *الشرح:* ينفذ الهجوم على الجروب المطلوب (بعد استخدام .gp لعرض أرقام الجروبات).',
-                                sh: '> 📊 *الأمر:* sh\n> *الشرح:* يعرض سجل جميع الجروبات التي تم تنفيذ أمر venar عليها مع عدد أعضاء كل جروب، مع صورة الحساب.'
+                                sh: '> 📊 *الأمر:* sh\n> *الشرح:* يعرض سجل جميع الجروبات التي تم تنفيذ أمر venar عليها مع عدد أعضاء كل جروب، مع صورة الحساب.',
+                                go: '> 💬 *الأمر:* go [نص أو رد]\n> *الشرح:* يحفظ رسالة نصية أو رسالة تم الرد عليها ليتم إرسالها مع أمر venar.',
+                                dt: '> 🗑️ *الأمر:* dt\n> *الشرح:* يقوم بحذف الرسالة المحفوظة بواسطة أمر go.'
                             };
                             const helpReply =
                                 helpData[targetHelp] ||
