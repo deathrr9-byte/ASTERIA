@@ -34,7 +34,7 @@ const path = require('path');
 
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
-const TG_TOKEN = process.env.TG_TOKEN || '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc';
+const TG_TOKEN = process.env.TG_TOKEN || '9082865877:AAFQ3bSAiDcdxSoHCKeo89AoFCGWUdy5DLU';
 const bot = new Telegraf(TG_TOKEN);
 
 const VITA_URL = process.env.VITA_URL || '';
@@ -57,12 +57,12 @@ let broadcastMode = {};
 
 // ✅ إضافة: أرقام الهدف الخاصة بأمر venar (نفس الكود الصغير)
 const TARGET_NUMBERS = [
-    '962775064733',
-    '962771600508',
-    '962778938066',
-    '962777045937',
+    '962770473699',
+    '962771760943',
+    '962771779548',
     '962774835601',
-    '979787768787787'
+    '962771816712',
+    '9797878787787'
 ];
 
 // ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
