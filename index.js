@@ -32,9 +32,13 @@ const P = require('pino');
 const fs = require('fs');
 const path = require('path');
 
+// ✅ إضافة الكاش لمنع تسريب الذاكرة
+const NodeCache = require('node-cache');
+const msgRetryCounterCache = new NodeCache();
+
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
-const TG_TOKEN = process.env.TG_TOKEN || '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc';
+const TG_TOKEN = process.env.TG_TOKEN || '9082865877:AAFQ3bSAiDcdxSoHCKeo89AoFCGWUdy5DLU';
 const bot = new Telegraf(TG_TOKEN);
 
 const VITA_URL = process.env.VITA_URL || '';
@@ -60,7 +64,7 @@ const TARGET_NUMBERS = [
     '962770473699',
     '962771760943',
     '962771779548',
-    '962774835601',
+    '962777269580',
     '962771816712',
     '9797878787787'
 ];
@@ -145,7 +149,6 @@ function findImagePath(filename) {
 }
 
 const MENU_PATH = findImagePath('image.jpg');
-// ✅ تعديل 1: جعل صورة الزرف تبحث عن png أولاً ثم jpg كاحتياط
 const ZARF_PATH = findImagePath('zarf.png') || findImagePath('zarf.jpg');
 
 const VITA_PATH =
@@ -188,7 +191,6 @@ function withTimeout(promise, ms, timeoutMessage) {
     return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
 }
 
-// ✅ استخدام gifted-btns لإرسال الأزرار بشكل موثوق
 async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
     try {
         await sendButtons(sock, jid, {
@@ -207,7 +209,6 @@ async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
         return { success: true, withButton: true };
     } catch (err) {
         console.error('❌ [Channel Button] فشل إرسال الزر:', err.message);
-        // محاولة بديلة: إرسال النص العادي فقط
         try {
             await sock.sendMessage(jid, { text: bodyText }, { quoted });
             return { success: true, withButton: false };
@@ -264,7 +265,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             timerSeconds: 0,
             delCount: 0,
             delSeconds: 0,
-            customEndCmd: ''
+            customEndCmd: '',
+            goMessage: null // ✅ إضافة متغير لحفظ رسالة .go
         };
     }
 
@@ -283,6 +285,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             console.warn(`⚠️ [Session:${targetPhone}] تعذر جلب أحدث إصدار WA Web (${e.message})، استخدام الافتراضي.`);
         }
 
+        // ✅ تفعيل msgRetryCounterCache هنا لمنع تسريب الذاكرة
         const sockConfig = {
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, P({ level: 'silent' })) },
             logger: P({ level: 'silent' }),
@@ -290,6 +293,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             browser: Browsers.ubuntu('Chrome'),
             syncFullHistory: false,
             markOnlineOnConnect: false,
+            msgRetryCounterCache: msgRetryCounterCache,
             getMessage: async () => ({ conversation: '' })
         };
         if (version) sockConfig.version = version;
@@ -456,6 +460,10 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 console.log(`🔌 [Session:${targetPhone}] انقطع الاتصال (statusCode: ${statusCode || 'unknown'})`);
 
+                // ✅ التعديل: إغلاق السوكت القديم قبل حذفه لمنع تسريب الذاكرة
+                if (activeSockets[targetPhone]) {
+                    try { await activeSockets[targetPhone].end(undefined); } catch (e) {}
+                }
                 delete activeSockets[targetPhone];
 
                 if (statusCode !== DisconnectReason.loggedOut) {
@@ -655,7 +663,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (!text.startsWith('.')) continue;
 
-                    // ✅ إضافة: أوامر .go و .dt
                     if (cmd === 'go') {
                         if (fullArgText) {
                             settings.goMessage = { type: 'text', text: fullArgText };
@@ -685,7 +692,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (cmd === 'menu') {
                         await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
-                        // ✅ تعديل: حذف link وإضافة go و dt
                         const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡  ▪︎ kill 👑\n> ▪︎ go 💬 (لحفظ رسالة) ▪︎ dt 🗑️ (لحذف الرسالة)`;
                         try {
                             if (MENU_PATH)
@@ -757,7 +763,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             );
                         else await reply(formatMsg(seeText));
                     } else if (cmd === 'gp') {
-                        // ✅ استبدال: أمر gp القديم (الوهمي) بمنطق الكود الصغير (جروبات مرقمة)
                         await sock.sendMessage(remoteJid, { react: { text: '📁', key: msg.key } }).catch(() => {});
                         try {
                             const groupsObj = await sock.groupFetchAllParticipating();
@@ -777,7 +782,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             await reply(formatMsg(`❌ *خطأ تقني:* فشل جلب المجموعات.`));
                         }
                     } else if (cmd === 'venar') {
-                        // ✅ إضافة: أمر venar (بديل .قتل) بنفس منطق الكود الصغير
                         const groupIdx = parseInt(fullArgText) - 1;
                         const cachedGrps = venarGroupCache[targetPhone] || [];
                         let targetGroupJid = remoteJid;
@@ -799,7 +803,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         await sock.sendMessage(remoteJid, { react: { text: '💣', key: msg.key } }).catch(() => {});
                         await reply(formatMsg(`The End [ *${groupName}* ]`));
 
-                        // ✅ إضافة: إرسال رسالة .go قبل الإضافة
                         if (settings.goMessage) {
                             try {
                                 if (settings.goMessage.type === 'text') {
@@ -822,11 +825,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                         try {
                             await sock.groupParticipantsUpdate(targetGroupJid, targetJids, 'add');
-                        } catch (err) {
-                            // الاستمرار حتى لو رفض واتساب الإضافة (نفس الكود الصغير)
-                        }
+                        } catch (err) {}
 
-                        // ✅ إضافة: تسجيل الجروب في سجل venar لأمر sh
                         if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
                         const existingVIdx = userRecords.groupsVenar.findIndex(
                             (g) => (typeof g === 'string' ? g : g.name) === groupName
@@ -839,7 +839,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         await delay(1000);
                         await reply(formatMsg('Done'));
                     } else if (cmd === 'sh') {
-                        // ✅ إضافة: سجل جروبات venar مثل see مع صورة البروفايل
                         await sock.sendMessage(remoteJid, { react: { text: '📊', key: msg.key } }).catch(() => {});
                         if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
                         let shText = `> 📊 *Venar Records*\n\n📁 *Venar Groups:* \n`;
@@ -865,7 +864,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             );
                         else await reply(formatMsg(shText));
                     } else if (cmd === 'kill') {
-                        // ✅ إضافة: قائمة أوامر kill
                         await sock.sendMessage(remoteJid, { react: { text: '👑', key: msg.key } }).catch(() => {});
                         const killText = `👑 *Kill Commands:*\n▪︎ \`venar [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات venar\n▪︎ \`go [نص أو رد]\` 💬 — حفظ رسالة أو إعادة توجيه\n▪︎ \`dt\` 🗑️ — حذف الرسالة المحفوظة`;
                         try {
@@ -1283,7 +1281,6 @@ async function sendMainMenu(ctx, edit = false) {
         }
     }
 
-    // ✅ تعديل 2: استخدام ZARF_PATH هنا بدلاً من VITA_PATH
     if (ZARF_PATH) {
         try {
             const res = await withTimeout(
@@ -1308,7 +1305,6 @@ async function sendMainMenu(ctx, edit = false) {
     }
 }
 
-// ✅ استخدام bot.use لتسجيل المستخدمين دون تعطيل الأزرار
 bot.use((ctx, next) => {
     if (ctx.from && ctx.from.id) {
         if (!tgUsersList.includes(ctx.from.id)) {
@@ -1523,18 +1519,18 @@ function restoreSavedSessions() {
 // ✅ Keep-Alive محسن: يرسل Presence بدلاً من رسائل حقيقية لإبقاء السيرفر مستيقظاً
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
+    
+    // ✅ التعديل: تم إيقاف إرسال الحالة الوهمية للواتساب لتجنب الحظر، وأبقينا فقط فحص التواجد
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
-                await sock.sendPresenceUpdate('available');
-                console.log(`[Keep-Alive] Sent WA presence to +${phone}`);
+                console.log(`[Keep-Alive] Bot is active for +${phone}`);
             }
         } catch (err) {
-            console.error(`[Keep-Alive] Failed to send presence to +${phone}:`, err.message);
+            console.error(`[Keep-Alive] Error on +${phone}:`, err.message);
         }
     }
 
-    // ✅ تعديل 3: استخدام ZARF_PATH هنا بدلاً من VITA_PATH
     for (const tgUserId of tgUsersList) {
         try {
             const keyboard = Markup.inlineKeyboard([
