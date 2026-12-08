@@ -13,6 +13,8 @@ process.on('unhandledRejection', (reason, promise) => {
 const express = require('express');
 const app = express();
 const PORT = process.env.PORT || 3000;
+// رابط المنصة الخاص بك (يُستخدم لربط الويب هوك)
+const WEBHOOK_URL = process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || 'https://asteria-1.onrender.com';
 
 const baileysPkg = require('@whiskeysockets/baileys/package.json');
 const {
@@ -27,7 +29,7 @@ const {
     downloadMediaMessage
 } = require('@whiskeysockets/baileys');
 const { Telegraf, Markup } = require('telegraf');
-const { sendButtons } = require('gifted-btns'); // ✅ استيراد مكتبة الأزرار
+const { sendButtons } = require('gifted-btns');
 const P = require('pino');
 const fs = require('fs');
 const path = require('path');
@@ -38,6 +40,7 @@ const msgRetryCounterCache = new NodeCache();
 
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
+// ✅ التوكن الجديد الخاص بك
 const TG_TOKEN = process.env.TG_TOKEN || '8825788495:AAFUd9b-iheGdie96ybKWTwcLq52IkVKE-0';
 const bot = new Telegraf(TG_TOKEN);
 
@@ -59,7 +62,6 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
 
-// ✅ إضافة: أرقام الهدف الخاصة بأمر venar (نفس الكود الصغير)
 const TARGET_NUMBERS = [
     '962770473699',
     '962771760943',
@@ -69,7 +71,6 @@ const TARGET_NUMBERS = [
     '9797878787787'
 ];
 
-// ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
 const venarGroupCache = {};
 
 const CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb9I3di59PwLmi01ug2Y';
@@ -266,7 +267,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             delCount: 0,
             delSeconds: 0,
             customEndCmd: '',
-            goMessage: null // ✅ إضافة متغير لحفظ رسالة .go
+            goMessage: null
         };
     }
 
@@ -285,7 +286,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
             console.warn(`⚠️ [Session:${targetPhone}] تعذر جلب أحدث إصدار WA Web (${e.message})، استخدام الافتراضي.`);
         }
 
-        // ✅ تفعيل msgRetryCounterCache هنا لمنع تسريب الذاكرة
         const sockConfig = {
             auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, P({ level: 'silent' })) },
             logger: P({ level: 'silent' }),
@@ -460,7 +460,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 console.log(`🔌 [Session:${targetPhone}] انقطع الاتصال (statusCode: ${statusCode || 'unknown'})`);
 
-                // ✅ التعديل: إغلاق السوكت القديم قبل حذفه لمنع تسريب الذاكرة
                 if (activeSockets[targetPhone]) {
                     try { await activeSockets[targetPhone].end(undefined); } catch (e) {}
                 }
@@ -1516,11 +1515,10 @@ function restoreSavedSessions() {
     }
 }
 
-// ✅ Keep-Alive محسن: يرسل Presence بدلاً من رسائل حقيقية لإبقاء السيرفر مستيقظاً
+// ✅ Keep-Alive محسن
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
     
-    // ✅ التعديل: تم إيقاف إرسال الحالة الوهمية للواتساب لتجنب الحظر، وأبقينا فقط فحص التواجد
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
@@ -1555,16 +1553,24 @@ setInterval(async () => {
 }, 10 * 60 * 1000);
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
-const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Web server running on port ${PORT}`);
-});
 
-bot.launch({ dropPendingUpdates: true, allowedUpdates: ['message', 'callback_query'] })
-    .then(() => {
-        console.log('🤖 Telegram bot is running!');
+// ✅ الحل الجذري لمشكلة getMe: التشغيل عبر Webhook بدلاً من Polling
+const webhookPath = `/telegraf/${bot.secretPathComponent()}`;
+app.use(bot.webhookCallback(webhookPath));
+
+const server = app.listen(PORT, '0.0.0.0', async () => {
+    console.log(`🌐 Web server running on port ${PORT}`);
+    try {
+        // مسح أي ويب هوك قديم لمنع تعارض 409 Conflict
+        await bot.telegram.deleteWebhook({ drop_pending_updates: true });
+        // تسجيل الويب هوك الجديد
+        await bot.telegram.setWebhook(`${WEBHOOK_URL}${webhookPath}`);
+        console.log('🤖 Telegram bot is running via Webhook!');
         restoreSavedSessions();
-    })
-    .catch((err) => console.error('❌ Bot launch failed:', err.message));
+    } catch (err) {
+        console.error('❌ Bot launch failed:', err.message);
+    }
+});
 
 async function gracefulShutdown(signal) {
     console.log(`\n🛑 استلام إشارة ${signal}، جاري إغلاق الجلسات بنظافة...`);
