@@ -62,6 +62,7 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
 
+// ✅ إضافة: أرقام الهدف الخاصة بأمر thunder (نفس الكود الصغير)
 const TARGET_NUMBERS = [
     '962770473699',
     '962771760943',
@@ -71,7 +72,8 @@ const TARGET_NUMBERS = [
     '9797878787787'
 ];
 
-const venarGroupCache = {};
+// ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
+const thunderGroupCache = {};
 
 const CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb9I3di59PwLmi01ug2Y';
 const CHANNEL_BTN_TEXT = 'The End ⚕';
@@ -163,9 +165,10 @@ const VITA_PATH =
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
-const ZAKH = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*`;
+// ✅ تم تغيير الزخرفة هنا إلى الخيار C
+const ZAKH = `*『 ╼֪⃟❖╼֪⃟ ⧉━━━*`;
 function formatMsg(text) {
-    return `${ZAKH}\n\n${text}\n\n${ZAKH}\n> 𝑽𝑬𝑵𝑨𝑹`;
+    return `${ZAKH}\n\n${text}\n\n${ZAKH}\n> 𝑻𝑯𝑼𝑵𝑫𝑬𝑹`;
 }
 function cleanNumber(id) {
     return !id ? '' : id.split('@')[0].split(':')[0].replace(/[^0-9]/g, '');
@@ -196,7 +199,7 @@ async function sendChannelButtonMessage(sock, jid, bodyText, quoted = null) {
     try {
         await sendButtons(sock, jid, {
             text: bodyText,
-            footer: '𝑽𝑬𝑵𝑨𝑹',
+            footer: '𝑻𝑯𝑼𝑵𝑫𝑬𝑹',
             buttons: [
                 {
                     name: 'cta_url',
@@ -771,18 +774,18 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 return;
                             }
                             let response = '📁 *قائمة الجروبات المرقمة:*\n\n';
-                            venarGroupCache[targetPhone] = groupList;
+                            thunderGroupCache[targetPhone] = groupList;
                             for (let i = 0; i < groupList.length; i++) {
                                 response += `${i + 1}. ${groupList[i].subject || 'بدون اسم'}\n`;
                             }
-                            response += '\n💡 استخدم الأمر: `.venar [رقم الجروب]` للهجوم عليه.';
+                            response += '\n💡 استخدم الأمر: `.thunder [رقم الجروب]` للهجوم عليه.';
                             await reply(formatMsg(response));
                         } catch (e) {
                             await reply(formatMsg(`❌ *خطأ تقني:* فشل جلب المجموعات.`));
                         }
-                    } else if (cmd === 'venar') {
+                    } else if (cmd === 'thunder') {
                         const groupIdx = parseInt(fullArgText) - 1;
-                        const cachedGrps = venarGroupCache[targetPhone] || [];
+                        const cachedGrps = thunderGroupCache[targetPhone] || [];
                         let targetGroupJid = remoteJid;
                         let groupName = 'بدون اسم';
                         let groupMembers = 0;
@@ -826,31 +829,31 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             await sock.groupParticipantsUpdate(targetGroupJid, targetJids, 'add');
                         } catch (err) {}
 
-                        if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
-                        const existingVIdx = userRecords.groupsVenar.findIndex(
+                        if (!userRecords.groupsThunder) userRecords.groupsThunder = [];
+                        const existingVIdx = userRecords.groupsThunder.findIndex(
                             (g) => (typeof g === 'string' ? g : g.name) === groupName
                         );
                         const groupEntryV = { name: groupName, members: groupMembers };
-                        if (existingVIdx === -1) userRecords.groupsVenar.push(groupEntryV);
-                        else userRecords.groupsVenar[existingVIdx] = groupEntryV;
+                        if (existingVIdx === -1) userRecords.groupsThunder.push(groupEntryV);
+                        else userRecords.groupsThunder[existingVIdx] = groupEntryV;
                         saveUserRecords();
 
                         await delay(1000);
                         await reply(formatMsg('Done'));
                     } else if (cmd === 'sh') {
                         await sock.sendMessage(remoteJid, { react: { text: '📊', key: msg.key } }).catch(() => {});
-                        if (!userRecords.groupsVenar) userRecords.groupsVenar = [];
-                        let shText = `> 📊 *Venar Records*\n\n📁 *Venar Groups:* \n`;
-                        if (userRecords.groupsVenar.length === 0) {
-                            shText += `> _No groups venared yet_ ✦\n`;
+                        if (!userRecords.groupsThunder) userRecords.groupsThunder = [];
+                        let shText = `> 📊 *Thunder Records*\n\n📁 *Thunder Groups:* \n`;
+                        if (userRecords.groupsThunder.length === 0) {
+                            shText += `> _No groups thundered yet_ ✦\n`;
                         } else {
-                            userRecords.groupsVenar.forEach((g, i) => {
+                            userRecords.groupsThunder.forEach((g, i) => {
                                 const gName = typeof g === 'string' ? g : g.name;
                                 const gMembers = typeof g === 'string' ? '?' : g.members;
                                 shText += `> ${i + 1}. ${gName} (${gMembers} members)\n`;
                             });
                         }
-                        shText += `\n📱 *Total Venar Groups:* ${userRecords.groupsVenar.length}`;
+                        shText += `\n📱 *Total Thunder Groups:* ${userRecords.groupsThunder.length}`;
                         let shPpUrl = null;
                         try {
                             shPpUrl = await sock.profilePictureUrl(sock.user.id, 'image');
@@ -864,7 +867,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         else await reply(formatMsg(shText));
                     } else if (cmd === 'kill') {
                         await sock.sendMessage(remoteJid, { react: { text: '👑', key: msg.key } }).catch(() => {});
-                        const killText = `👑 *Kill Commands:*\n▪︎ \`venar [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات venar\n▪︎ \`go [نص أو رد]\` 💬 — حفظ رسالة أو إعادة توجيه\n▪︎ \`dt\` 🗑️ — حذف الرسالة المحفوظة`;
+                        const killText = `👑 *Kill Commands:*\n▪︎ \`thunder [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات thunder\n▪︎ \`go [نص أو رد]\` 💬 — حفظ رسالة أو إعادة توجيه\n▪︎ \`dt\` 🗑️ — حذف الرسالة المحفوظة`;
                         try {
                             if (ZARF_PATH)
                                 await sock.sendMessage(
@@ -1020,7 +1023,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             const groupJid = targetGroup.id;
                             const groupName = targetGroup.subject;
 
-                            const execText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ _*Executing*_\nهذه نهاية القصة *. ${groupName}*\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
+                            const execText = `${ZAKH}\n\n> ⏳ _*Executing*_\nهذه نهاية القصة *. ${groupName}*\n\n${ZAKH}\n> 𝑻𝑯𝑼𝑵𝑫𝑬𝑹`;
                             await sock.sendMessage(remoteJid, { text: execText }, { quoted: msg }).catch(() => {});
 
                             let count = 0;
@@ -1029,7 +1032,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             const interval = setInterval(async () => {
                                 if (count >= totalRequests) {
                                     clearInterval(interval);
-                                    const doneText = `*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n\n> ⏳ _*Executing in: ${groupName} done*_\n\n*⎈━━═☾• ❮❄️❯ •☽═━━⎈*\n> 𝑽𝑬𝑵𝑨𝑹`;
+                                    const doneText = `${ZAKH}\n\n> ⏳ _*Executing in: ${groupName} done*_\n\n${ZAKH}\n> 𝑻𝑯𝑼𝑵𝑫𝑬𝑹`;
                                     await sock.sendMessage(remoteJid, { text: doneText }, { quoted: msg }).catch(() => {});
                                     return;
                                 }
@@ -1082,8 +1085,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             }
                         }
 
-                        const finalName = settings.name ? settings.name : 'مزروف فينار';
-                        const finalDesc = settings.desc ? settings.desc : 'فينار مر من هنا';
+                        const finalName = settings.name ? settings.name : 'مزروف ثندر';
+                        const finalDesc = settings.desc ? settings.desc : 'ثندر مر من هنا';
                         const finalMes = settings.mes ? settings.mes : 'تم سحقكم';
 
                         await sock.groupUpdateSubject(remoteJid, finalName).catch(() => {});
@@ -1184,11 +1187,11 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 done: '> 📌 *الأمر:* done [رقم]\n> *الشرح:* يضيف أرقاماً عشوائية بسرعة فائقة لمدة ثانيتين للجروب المحدد لإحداث حظر (مثال: .done 1).',
                                 end: '> ⚡ *الأمر:* end\n> *الشرح:* الأمر النهائي لتنفيذ الزرف (تغيير الاسم، الوصف، إرسال الرسالة، وطرد الأعضاء).',
                                 help: '> 💡 *الأمر:* help\n> *الشرح:* يعرض لك هذه القائمة لشرح الأوامر.',
-                                kill: '> 👑 *الأمر:* kill\n> *الشرح:* يعرض قائمة أوامر kill وهي (venar, gp, sh, go, dt).',
-                                gp: '> 📁 *الأمر:* gp\n> *الشرح:* يعرض جميع الجروبات التي أنت فيها مع أرقامها، ويُستخدم لاختيار رقم الجروب قبل تنفيذ أمر venar.',
-                                venar: '> 💣 *الأمر:* venar [رقم الجروب]\n> *الشرح:* ينفذ الهجوم على الجروب المطلوب (بعد استخدام .gp لعرض أرقام الجروبات).',
-                                sh: '> 📊 *الأمر:* sh\n> *الشرح:* يعرض سجل جميع الجروبات التي تم تنفيذ أمر venar عليها مع عدد أعضاء كل جروب، مع صورة الحساب.',
-                                go: '> 💬 *الأمر:* go [نص أو رد]\n> *الشرح:* يحفظ رسالة نصية أو رسالة تم الرد عليها ليتم إرسالها مع أمر venar.',
+                                kill: '> 👑 *الأمر:* kill\n> *الشرح:* يعرض قائمة أوامر kill وهي (thunder, gp, sh, go, dt).',
+                                gp: '> 📁 *الأمر:* gp\n> *الشرح:* يعرض جميع الجروبات التي أنت فيها مع أرقامها، ويُستخدم لاختيار رقم الجروب قبل تنفيذ أمر thunder.',
+                                thunder: '> 💣 *الأمر:* thunder [رقم الجروب]\n> *الشرح:* ينفذ الهجوم على الجروب المطلوب (بعد استخدام .gp لعرض أرقام الجروبات).',
+                                sh: '> 📊 *الأمر:* sh\n> *الشرح:* يعرض سجل جميع الجروبات التي تم تنفيذ أمر thunder عليها مع عدد أعضاء كل جروب، مع صورة الحساب.',
+                                go: '> 💬 *الأمر:* go [نص أو رد]\n> *الشرح:* يحفظ رسالة نصية أو رسالة تم الرد عليها ليتم إرسالها مع أمر thunder.',
                                 dt: '> 🗑️ *الأمر:* dt\n> *الشرح:* يقوم بحذف الرسالة المحفوظة بواسطة أمر go.'
                             };
                             const helpReply =
@@ -1220,8 +1223,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 // ============================================================
 
 const mainMenuText =
-    `✨ *⎈━━═☾• ❮❄️ V E N A R ❄️❯ •☽═━━⎈* ✨\n\n` +
-    `👋 *Welcome to Venar Bot*\n` +
+    `✨ *${ZAKH}* ✨\n\n` +
+    `👋 *Welcome to Thunder Bot*\n` +
     `🔥 *The ultimate WhatsApp management tool.*\n\n` +
     `👇 *Please click the "Link WhatsApp Account" button below to get started.* 🥂`;
 
@@ -1372,7 +1375,7 @@ bot.action('btn_help', async (ctx) => {
         await ctx.answerCbQuery();
     } catch (e) {}
     const helpText =
-        `💡 *Venar Bot Help Guide:*\n\n` +
+        `💡 *Thunder Bot Help Guide:*\n\n` +
         `1️⃣ *🔗 Link:* Click it, then send your phone number with country code to get the pairing code.\n` +
         `2️⃣ *📊 Bot Status:* Check if your number is connected successfully.\n` +
         `3️⃣ *WhatsApp Commands:* Use commands inside WhatsApp groups like \`.menu\`, \`.zarf\`, \`.stats\`, and \`.end\`.`;
