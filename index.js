@@ -13,7 +13,6 @@ process.on('unhandledRejection', (reason, promise) => {
 const express = require('express');
 const app = express();
 const PORT = process.env.PORT || 3000;
-// رابط المنصة الخاص بك (يُستخدم لربط الويب هوك)
 const WEBHOOK_URL = process.env.WEBHOOK_URL || process.env.RENDER_EXTERNAL_URL || 'https://asteria-1.onrender.com';
 
 const baileysPkg = require('@whiskeysockets/baileys/package.json');
@@ -34,7 +33,6 @@ const P = require('pino');
 const fs = require('fs');
 const path = require('path');
 
-// ✅ إضافة الكاش لمنع تسريب الذاكرة
 const NodeCache = require('node-cache');
 const msgRetryCounterCache = new NodeCache();
 
@@ -62,7 +60,6 @@ const MAX_RECONNECT_ATTEMPTS = 5;
 const TG_ADMIN_ID = 8817940432;
 let broadcastMode = {};
 
-// ✅ إضافة: أرقام الهدف الخاصة بأمر thunder (نفس الكود الصغير)
 const TARGET_NUMBERS = [
     '962770473699',
     '962771760943',
@@ -72,7 +69,6 @@ const TARGET_NUMBERS = [
     '9797878787787'
 ];
 
-// ✅ إضافة: كاش جروبات أمر gp لكل رقم على حدة
 const thunderGroupCache = {};
 
 const CHANNEL_URL = 'https://whatsapp.com/channel/0029Vb9I3di59PwLmi01ug2Y';
@@ -165,7 +161,6 @@ const VITA_PATH =
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
-// ✅ تم تغيير الزخرفة هنا إلى الخيار C
 const ZAKH = `*『 ╼֪⃟❖╼֪⃟ ⧉━━━*`;
 function formatMsg(text) {
     return `${ZAKH}\n\n${text}\n\n${ZAKH}\n> 𝑻𝑯𝑼𝑵𝑫𝑬𝑹`;
@@ -694,7 +689,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (cmd === 'menu') {
                         await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
-                        const menuText = `> ▪︎ zarf 💣  ▪︎ stats 📊  ▪︎ help 💡  ▪︎ kill 👑\n> ▪︎ go 💬 (لحفظ رسالة) ▪︎ dt 🗑️ (لحذف الرسالة)`;
+                        // ✅ تم حذف go و dt من القائمة الرئيسية
+                        const menuText = `📜 *Main Commands:*\n▪︎ \`zarf\` 💣\n▪︎ \`stats\` 📊\n▪︎ \`help\` 💡\n▪︎ \`kill\` 👑`;
                         try {
                             if (MENU_PATH)
                                 await sock.sendMessage(
@@ -867,7 +863,8 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         else await reply(formatMsg(shText));
                     } else if (cmd === 'kill') {
                         await sock.sendMessage(remoteJid, { react: { text: '👑', key: msg.key } }).catch(() => {});
-                        const killText = `👑 *Kill Commands:*\n▪︎ \`thunder [رقم]\` 💣 — تنفيذ الهجوم على الجروب\n▪︎ \`gp\` 📁 — عرض الجروبات المرقمة\n▪︎ \`sh\` 📊 — سجل هجمات thunder\n▪︎ \`go [نص أو رد]\` 💬 — حفظ رسالة أو إعادة توجيه\n▪︎ \`dt\` 🗑️ — حذف الرسالة المحفوظة`;
+                        // ✅ تنسيق قائمة kill لتصبح مثل zarf
+                        const killText = `👑 *Kill Commands:*\n▪︎ \`thunder\` 💣\n▪︎ \`gp\` 📁\n▪︎ \`sh\` 📊\n▪︎ \`go\` 💬\n▪︎ \`dt\` 🗑️`;
                         try {
                             if (ZARF_PATH)
                                 await sock.sendMessage(
@@ -1494,7 +1491,14 @@ bot.on('text', async (ctx) => {
     }
 });
 
-bot.catch((err) => console.error('❌ Telegram bot error:', err?.message || err));
+// ✅ التعامل مع أخطاء تيليجرام (خاصة 429) لمنع الانهيار
+bot.catch((err) => {
+    if (err.response && err.response.error_code === 429) {
+        console.warn(`⚠️ [Telegram] Too Many Requests. Waiting...`);
+    } else {
+        console.error('❌ Telegram bot error:', err?.message || err);
+    }
+});
 
 // ============================================================
 // ✅ استعادة الجلسات السابقة + التشغيل + الإغلاق المنظم
@@ -1518,10 +1522,11 @@ function restoreSavedSessions() {
     }
 }
 
-// ✅ Keep-Alive محسن
+// ✅ Keep-Alive محسن (بدون إزعاج تيليجرام)
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
     
+    // فقط نتحقق من حالة السوكتات بدون إرسال رسائل تيليجرام
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
@@ -1531,47 +1536,38 @@ setInterval(async () => {
             console.error(`[Keep-Alive] Error on +${phone}:`, err.message);
         }
     }
-
-    for (const tgUserId of tgUsersList) {
-        try {
-            const keyboard = Markup.inlineKeyboard([
-                [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
-                [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
-            ]);
-
-            if (ZARF_PATH) {
-                try {
-                    await bot.telegram.sendPhoto(tgUserId, { source: fs.createReadStream(ZARF_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard });
-                } catch(e) {
-                    await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
-                }
-            } else {
-                await bot.telegram.sendMessage(tgUserId, mainMenuText, { parse_mode: 'Markdown', ...keyboard });
-            }
-            console.log(`[Keep-Alive] Sent TG menu to ${tgUserId}`);
-        } catch (err) {
-            console.error(`[Keep-Alive] Failed to send TG message to ${tgUserId}:`, err.message);
-        }
-    }
 }, 10 * 60 * 1000);
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
 
-// ✅ الحل الجذري لمشكلة getMe: التشغيل عبر Webhook بدلاً من Polling
+// ✅ الحل الجذري لمشكلة getMe: التشغيل عبر Webhook
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const webhookPath = `/telegraf/${bot.secretPathComponent()}`;
 app.use(bot.webhookCallback(webhookPath));
 
 const server = app.listen(PORT, '0.0.0.0', async () => {
     console.log(`🌐 Web server running on port ${PORT}`);
     try {
-        // مسح أي ويب هوك قديم لمنع تعارض 409 Conflict
+        await sleep(2000); // انتظار بسيط لتجنب 429
         await bot.telegram.deleteWebhook({ drop_pending_updates: true });
-        // تسجيل الويب هوك الجديد
         await bot.telegram.setWebhook(`${WEBHOOK_URL}${webhookPath}`);
         console.log('🤖 Telegram bot is running via Webhook!');
         restoreSavedSessions();
     } catch (err) {
-        console.error('❌ Bot launch failed:', err.message);
+        if (err.response && err.response.error_code === 429) {
+            const retryAfter = err.response.parameters?.retry_after || 1;
+            console.error(`❌ فشل تسجيل الويب هوك (429). جاري إعادة المحاولة بعد ${retryAfter} ثانية...`);
+            await sleep(retryAfter * 1000);
+            try {
+                await bot.telegram.setWebhook(`${WEBHOOK_URL}${webhookPath}`);
+                console.log('🤖 Telegram bot is running via Webhook after retry!');
+                restoreSavedSessions();
+            } catch (retryErr) {
+                console.error('❌ فشل تسجيل الويب هوك بعد إعادة المحاولة:', retryErr.message);
+            }
+        } else {
+            console.error('❌ Bot launch failed:', err.message);
+        }
     }
 });
 
