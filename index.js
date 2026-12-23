@@ -102,8 +102,8 @@ const botStartTime = Date.now();
 
 // ✅ حظر رفع الصورة بعد أول فشل (يمنع التأخير المتكرر)
 let imageUploadBlockedUntil = 0;
-const IMAGE_UPLOAD_TIMEOUT_MS = 5000;      // 5 ثوانٍ فقط للرفع
-const IMAGE_UPLOAD_BLOCK_MS = 5 * 60 * 1000; // حظر 5 دقائق بعد الفشل
+const IMAGE_UPLOAD_TIMEOUT_MS = 5000;        // 5 ثوانٍ فقط للرفع
+const IMAGE_UPLOAD_BLOCK_MS = 5 * 60 * 1000;  // حظر 5 دقائق بعد الفشل
 
 function escapeMarkdown(text) {
     if (!text) return '';
@@ -164,8 +164,8 @@ function findImagePath(filename) {
 }
 
 const MENU_PATH = findImagePath('image.jpg');
-// ✅ zarf.png فقط - بدون أسماء بديلة
-const ZARF_PATH = findImagePath('zarf.png');
+// ✅ zarf.jpg فقط - بدون أسماء بديلة
+const ZARF_PATH = findImagePath('zarf.jpg');
 
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
@@ -1291,7 +1291,7 @@ async function sendMainMenu(ctx, edit = false) {
         }
     }
 
-    // 3) محاولة رفع zarf.png محلياً (فقط إذا لم يُحظر الرفع)
+    // 3) محاولة رفع zarf.jpg محلياً (فقط إذا لم يُحظر الرفع)
     if (ZARF_PATH && Date.now() > imageUploadBlockedUntil) {
         try {
             const res = await withTimeout(
