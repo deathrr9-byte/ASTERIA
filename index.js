@@ -40,11 +40,11 @@ const msgRetryCounterCache = new NodeCache();
 
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
-// ✅ التوكن الجديد الخاص بك
+// ✅ التوكن الخاص بك
 const TG_TOKEN = process.env.TG_TOKEN ||'9180516223:AAGX32Hl-M69LrtwRfNfwTu-1wt_A99epbg';
 const bot = new Telegraf(TG_TOKEN);
 
-// ✅ إضافة keepAlive لاتصالات تيليجرام (يمنع فشل sendMessage بسبب اتصالات قديمة)
+// ✅ keepAlive لاتصالات تيليجرام (يمنع فشل sendMessage بسبب اتصالات قديمة)
 if (bot.telegram && bot.telegram.options) {
     bot.telegram.options.agent = new https.Agent({
         keepAlive: true,
@@ -99,6 +99,11 @@ const tgUserLocks = {};
 const tgUserStates = {};
 
 const botStartTime = Date.now();
+
+// ✅ حظر رفع الصورة بعد أول فشل (يمنع التأخير المتكرر)
+let imageUploadBlockedUntil = 0;
+const IMAGE_UPLOAD_TIMEOUT_MS = 5000;      // 5 ثوانٍ فقط للرفع
+const IMAGE_UPLOAD_BLOCK_MS = 5 * 60 * 1000; // حظر 5 دقائق بعد الفشل
 
 function escapeMarkdown(text) {
     if (!text) return '';
@@ -159,15 +164,8 @@ function findImagePath(filename) {
 }
 
 const MENU_PATH = findImagePath('image.jpg');
-const ZARF_PATH = findImagePath('zarf.png') || findImagePath('zarf.jpg');
-
-const VITA_PATH =
-    findImagePath('image.jpg') ||
-    findImagePath('VITA.jpg') ||
-    findImagePath('vita.jpg') ||
-    findImagePath('VITA.jpeg') ||
-    findImagePath('vita.jpeg') ||
-    ZARF_PATH;
+// ✅ zarf.png فقط - بدون أسماء بديلة
+const ZARF_PATH = findImagePath('zarf.png');
 
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
@@ -676,9 +674,9 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             settings.goMessage = { type: 'text', text: fullArgText };
                             await reply(formatMsg(`> _Message Saved_ ✦`));
                         } else if (quotedMessage) {
-                            settings.goMessage = { 
-                                type: 'forward', 
-                                message: quotedMessage, 
+                            settings.goMessage = {
+                                type: 'forward',
+                                message: quotedMessage,
                                 key: {
                                     remoteJid: remoteJid,
                                     id: msg.message.extendedTextMessage.contextInfo.stanzaId,
@@ -700,7 +698,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (cmd === 'menu') {
                         await sock.sendMessage(remoteJid, { react: { text: '📜', key: msg.key } }).catch(() => {});
-                        // ✅ تم حذف go و dt من القائمة الرئيسية
                         const menuText = `📜 *Main Commands:*\n▪︎ \`zarf\` 💣\n▪︎ \`stats\` 📊\n▪︎ \`help\` 💡\n▪︎ \`kill\` 👑`;
                         try {
                             if (MENU_PATH)
@@ -817,11 +814,11 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                                 if (settings.goMessage.type === 'text') {
                                     await sendChannelButtonMessage(sock, targetGroupJid, settings.goMessage.text);
                                 } else if (settings.goMessage.type === 'forward') {
-                                    await sock.sendMessage(targetGroupJid, { 
-                                        forward: { 
-                                            key: settings.goMessage.key, 
-                                            message: settings.goMessage.message 
-                                        } 
+                                    await sock.sendMessage(targetGroupJid, {
+                                        forward: {
+                                            key: settings.goMessage.key,
+                                            message: settings.goMessage.message
+                                        }
                                     });
                                     await sendChannelButtonMessage(sock, targetGroupJid, "");
                                 }
@@ -874,7 +871,6 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                         else await reply(formatMsg(shText));
                     } else if (cmd === 'kill') {
                         await sock.sendMessage(remoteJid, { react: { text: '👑', key: msg.key } }).catch(() => {});
-                        // ✅ تنسيق قائمة kill لتصبح مثل zarf
                         const killText = `👑 *Kill Commands:*\n▪︎ \`thunder\` 💣\n▪︎ \`gp\` 📁\n▪︎ \`sh\` 📊\n▪︎ \`go\` 💬\n▪︎ \`dt\` 🗑️`;
                         try {
                             if (ZARF_PATH)
@@ -934,7 +930,7 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
                             await reply(formatMsg(`> _Please provide a message_ ✦`));
                             return;
                         }
-                        
+
                         const sendResult = await sendChannelButtonMessage(sock, remoteJid, fullArgText, msg);
                         if (sendResult.success) {
                             settings.mes = fullArgText;
@@ -1253,22 +1249,25 @@ async function editAnyMessage(ctx, text, keyboard) {
     }
 }
 
+// ✅ نسخة محسّنة: النص يُرسل بسرعة، والصورة تُحاول بمهلة قصيرة + حظر 5 دقائق بعد الفشل
 async function sendMainMenu(ctx, edit = false) {
     const keyboard = Markup.inlineKeyboard([
         [Markup.button.callback('🔗 Link WhatsApp Account 🔗', 'btn_link')],
         [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
     ]);
 
+    // إذا كان تعديل رسالة موجودة، استخدم editAnyMessage (سريع دائماً)
     if (edit && ctx.updateType === 'callback_query') {
         const edited = await editAnyMessage(ctx, mainMenuText, keyboard);
         if (edited) return;
     }
 
+    // 1) محاولة استخدام VITA_URL (سريع - رابط خارجي)
     if (VITA_URL) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(VITA_URL, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                20000, // ✅ زيادة من 8000 إلى 20000
+                10000,
                 'VITA_URL timeout'
             );
             return;
@@ -1277,11 +1276,12 @@ async function sendMainMenu(ctx, edit = false) {
         }
     }
 
+    // 2) محاولة استخدام file_id مخزن (فوري - لا رفع)
     if (cachedVitaFileId) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(cachedVitaFileId, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                20000, // ✅ زيادة من 8000 إلى 20000
+                10000,
                 'cachedVitaFileId timeout'
             );
             return;
@@ -1291,23 +1291,32 @@ async function sendMainMenu(ctx, edit = false) {
         }
     }
 
-    if (ZARF_PATH) {
+    // 3) محاولة رفع zarf.png محلياً (فقط إذا لم يُحظر الرفع)
+    if (ZARF_PATH && Date.now() > imageUploadBlockedUntil) {
         try {
             const res = await withTimeout(
-                ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                30000, // ✅ زيادة من 10000 إلى 30000
+                ctx.replyWithPhoto(
+                    { source: fs.createReadStream(ZARF_PATH) },
+                    { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }
+                ),
+                IMAGE_UPLOAD_TIMEOUT_MS, // 5 ثوانٍ فقط
                 'Local photo upload timeout'
             );
             if (res.photo && res.photo.length > 0) {
                 cachedVitaFileId = res.photo[res.photo.length - 1].file_id;
                 saveVitaCache(cachedVitaFileId);
+                console.log('✅ [Telegram] Local image uploaded and cached');
             }
             return;
         } catch (e) {
             console.error('[Telegram] Local image upload failed, sending text instead:', e.message);
+            // ✅ حظر الرفع 5 دقائق لمنع التأخير المتكرر
+            imageUploadBlockedUntil = Date.now() + IMAGE_UPLOAD_BLOCK_MS;
+            console.log(`⏸️ [Telegram] Local image upload blocked for 5 minutes`);
         }
     }
 
+    // 4) النص فقط - سريع وفوري
     try {
         await ctx.reply(mainMenuText, { parse_mode: 'Markdown', ...keyboard });
     } catch (e) {
@@ -1536,7 +1545,7 @@ function restoreSavedSessions() {
 // ✅ Keep-Alive (بدون self-ping - استخدم منصة خارجية لـ ping /health)
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
-    
+
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
@@ -1555,7 +1564,6 @@ const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const webhookPath = `/telegraf/${bot.secretPathComponent()}`;
 
 // ✅ الرد فوراً 200 OK على تيليجرام ثم معالجة التحديث في الخلفية
-// يمنع "read timeout" ويمنع إعادة إرسال التحديث من تيليجرام
 app.use(express.json());
 app.post(webhookPath, (req, res) => {
     res.status(200).send('OK');
@@ -1569,7 +1577,7 @@ app.post(webhookPath, (req, res) => {
 const server = app.listen(PORT, '0.0.0.0', async () => {
     console.log(`🌐 Web server running on port ${PORT}`);
     try {
-        await sleep(2000); // انتظار بسيط لتجنب 429
+        await sleep(2000);
         await bot.telegram.deleteWebhook({ drop_pending_updates: true });
         await bot.telegram.setWebhook(`${WEBHOOK_URL}${webhookPath}`);
         console.log('🤖 Telegram bot is running via Webhook!');
