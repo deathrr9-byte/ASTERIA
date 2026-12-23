@@ -44,13 +44,29 @@ console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 const TG_TOKEN = process.env.TG_TOKEN ||'9180516223:AAGX32Hl-M69LrtwRfNfwTu-1wt_A99epbg';
 const bot = new Telegraf(TG_TOKEN);
 
-// ✅ keepAlive لاتصالات تيليجرام
+// ✅ Agent للـ API العادي (keepAlive)
+const regularAgent = new https.Agent({
+    keepAlive: true,
+    keepAliveMsecs: 30000,
+    maxSockets: 100
+});
+
+// ✅ Agent خاص لرفع الصور (بدون keepAlive + socket timeout 60s)
+const uploadAgent = new https.Agent({
+    keepAlive: false,
+    maxSockets: 20,
+    timeout: 60000
+});
+
+// ✅ Agent function حسب المسار (الصور بدون keepAlive)
 if (bot.telegram && bot.telegram.options) {
-    bot.telegram.options.agent = new https.Agent({
-        keepAlive: true,
-        keepAliveMsecs: 30000,
-        maxSockets: 100
-    });
+    bot.telegram.options.agent = (url) => {
+        const p = (url && url.pathname) || '';
+        if (p.includes('sendPhoto') || p.includes('sendDocument') || p.includes('sendMediaGroup') || p.includes('sendVideo')) {
+            return uploadAgent;
+        }
+        return regularAgent;
+    };
 }
 
 const VITA_URL = process.env.VITA_URL || '';
@@ -102,8 +118,8 @@ const botStartTime = Date.now();
 
 // ✅ إعدادات رفع الصورة
 let imageUploadBlockedUntil = 0;
-const IMAGE_UPLOAD_TIMEOUT_MS = 20000;        // 20 ثانية لكل محاولة
-const IMAGE_UPLOAD_BLOCK_MS = 5 * 60 * 1000;  // حظر 5 دقائق إذا فشلت كل المحاولات
+const IMAGE_UPLOAD_TIMEOUT_MS = 45000;       // 45 ثانية لكل صورة
+const IMAGE_UPLOAD_BLOCK_MS = 30 * 1000;      // 30 ثانية فقط بعد فشل كل الصور
 
 function escapeMarkdown(text) {
     if (!text) return '';
@@ -164,42 +180,55 @@ function findImagePath(filename) {
 }
 
 const MENU_PATH = findImagePath('image.jpg');
-// ✅ zarf.jpg فقط
 const ZARF_PATH = findImagePath('zarf.jpg');
-// ✅ stats.jpg كاحتياطي
 const STATS_PATH = findImagePath('stats.jpg');
 const HELP_PATH = findImagePath('help.jpg');
 
-// ✅ سجلات توضيحية
+// ✅ تحميل الصور كـ Buffers عند البدء + فحص الحجم والنوع
+let ZARF_BUFFER = null;
+let STATS_BUFFER = null;
+
+function inspectImageFile(label, filePath) {
+    if (!filePath) return null;
+    try {
+        const buf = fs.readFileSync(filePath);
+        const sizeKB = (buf.length / 1024).toFixed(1);
+        const magic = buf.slice(0, 4).toString('hex');
+        let format = 'unknown';
+        if (magic.startsWith('ffd8')) format = 'JPEG';
+        else if (magic.startsWith('89504e47')) format = 'PNG';
+        else if (magic.startsWith('47494638')) format = 'GIF';
+        else if (magic.startsWith('52494646')) format = 'WEBP';
+        console.log(`✅ [${label}] Loaded: ${filePath}`);
+        console.log(`   Size: ${sizeKB} KB | Format: ${format} (magic: ${magic})`);
+        if (buf.length > 10 * 1024 * 1024) {
+            console.error(`   ❌ TOO LARGE (>10MB) - Telegram will reject!`);
+        } else if (buf.length > 2 * 1024 * 1024) {
+            console.warn(`   ⚠️ Large (>2MB) - upload may be slow`);
+        }
+        if (format === 'unknown') {
+            console.warn(`   ⚠️ Unknown image format - may fail to upload`);
+        }
+        return buf;
+    } catch (e) {
+        console.error(`❌ [${label}] Failed to read ${filePath}:`, e.message);
+        return null;
+    }
+}
+
 console.log(`🖼️ MENU_PATH: ${MENU_PATH || 'NOT FOUND'}`);
 console.log(`🖼️ ZARF_PATH: ${ZARF_PATH || 'NOT FOUND'}`);
 console.log(`🖼️ STATS_PATH: ${STATS_PATH || 'NOT FOUND'}`);
 console.log(`🖼️ HELP_PATH: ${HELP_PATH || 'NOT FOUND'}`);
-if (ZARF_PATH) {
-    try {
-        const s = fs.statSync(ZARF_PATH);
-        console.log(`   zarf.jpg size: ${(s.size / 1024).toFixed(1)} KB`);
-    } catch (e) {}
-}
-if (STATS_PATH) {
-    try {
-        const s = fs.statSync(STATS_PATH);
-        console.log(`   stats.jpg size: ${(s.size / 1024).toFixed(1)} KB`);
-    } catch (e) {}
-}
+
+ZARF_BUFFER = inspectImageFile('ZARF', ZARF_PATH);
+STATS_BUFFER = inspectImageFile('STATS', STATS_PATH);
+
 if (cachedVitaFileId) {
     console.log(`🖼️ cachedVitaFileId موجود: ${cachedVitaFileId}`);
 }
-if (!ZARF_PATH && !STATS_PATH) {
-    console.warn('⚠️ لا توجد صور (zarf.jpg ولا stats.jpg) - سيُرسل النص فقط!');
-}
-
-// ✅ قائمة الصور المحتملة بالترتيب: zarf.jpg ثم stats.jpg
-function getMenuImageCandidates() {
-    const list = [];
-    if (ZARF_PATH) list.push({ name: 'zarf.jpg', path: ZARF_PATH });
-    if (STATS_PATH) list.push({ name: 'stats.jpg', path: STATS_PATH });
-    return list;
+if (!ZARF_BUFFER && !STATS_BUFFER) {
+    console.warn('⚠️ لا توجد صور صالحة - سيُرسل النص فقط!');
 }
 
 const ZAKH = `*『 ╼֪⃟❖╼֪⃟ ⧉━━━*`;
@@ -1281,10 +1310,25 @@ async function editAnyMessage(ctx, text, keyboard) {
     }
 }
 
+// ✅ صور محلية جاهزة (Buffer) للترتيب: zarf.jpg ثم stats.jpg
+function getMenuImageCandidates() {
+    const list = [];
+    if (ZARF_BUFFER) list.push({ name: 'zarf.jpg', buffer: ZARF_BUFFER });
+    if (STATS_BUFFER) list.push({ name: 'stats.jpg', buffer: STATS_BUFFER });
+    return list;
+}
+
+// ✅ تسجيل خطأ تيليجرام بالتفصيل
+function logTelegramError(label, e) {
+    const desc = e?.response?.description || e?.description || e?.message || String(e);
+    const code = e?.response?.error_code || e?.code || 'N/A';
+    console.error(`❌ [${label}] code=${code} | ${desc}`);
+}
+
 // ✅ يحاول الإرسال بالترتيب:
 // 1) VITA_URL (رابط خارجي)
 // 2) file_id المخزن (فوري)
-// 3) الصور المحلية: zarf.jpg ثم stats.jpg
+// 3) الصور المحلية Buffer: zarf.jpg ثم stats.jpg
 //    - إذا نجحت أي صورة → يُخزَّن file_id ويُستخدم في كل مرة بعدها
 // 4) النص فقط
 async function sendMainMenu(ctx, edit = false) {
@@ -1304,12 +1348,12 @@ async function sendMainMenu(ctx, edit = false) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(VITA_URL, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                10000,
+                15000,
                 'VITA_URL timeout'
             );
             return;
         } catch (e) {
-            console.error('[Telegram] VITA_URL failed:', e.message);
+            logTelegramError('VITA_URL', e);
         }
     }
 
@@ -1318,43 +1362,46 @@ async function sendMainMenu(ctx, edit = false) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(cachedVitaFileId, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                10000,
+                15000,
                 'cachedVitaFileId timeout'
             );
+            console.log('✅ [Telegram] Sent via cachedVitaFileId');
             return;
         } catch (e) {
-            console.error('[Telegram] cachedVitaFileId failed:', e.message);
+            logTelegramError('cachedVitaFileId', e);
             // file_id انتهت صلاحيته - نحذفه ونحاول من جديد
             cachedVitaFileId = null;
             try { fs.unlinkSync(VITA_CACHE); } catch (err) {}
         }
     }
 
-    // 3) الصور المحلية (zarf.jpg ثم stats.jpg)
+    // 3) الصور المحلية (Buffer) - zarf.jpg ثم stats.jpg
     if (Date.now() > imageUploadBlockedUntil) {
         const candidates = getMenuImageCandidates();
         if (candidates.length === 0) {
-            console.log('⚠️ [Telegram] No local images available (zarf.jpg / stats.jpg both missing)');
+            console.log('⚠️ [Telegram] No local images available (zarf.jpg / stats.jpg both missing/invalid)');
         } else {
             for (const candidate of candidates) {
                 try {
-                    console.log(`🖼️ [Telegram] Trying ${candidate.name}...`);
+                    console.log(`🖼️ [Telegram] Trying ${candidate.name} (Buffer, ${(candidate.buffer.length / 1024).toFixed(1)} KB)...`);
                     const res = await withTimeout(
                         ctx.replyWithPhoto(
-                            { source: fs.createReadStream(candidate.path) },
+                            { source: candidate.buffer, filename: candidate.name },
                             { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }
                         ),
                         IMAGE_UPLOAD_TIMEOUT_MS,
                         `${candidate.name} upload timeout`
                     );
-                    if (res.photo && res.photo.length > 0) {
+                    if (res && res.photo && res.photo.length > 0) {
                         cachedVitaFileId = res.photo[res.photo.length - 1].file_id;
                         saveVitaCache(cachedVitaFileId);
                         console.log(`✅ [Telegram] ${candidate.name} uploaded and cached: ${cachedVitaFileId}`);
+                    } else {
+                        console.log(`✅ [Telegram] ${candidate.name} sent (no file_id returned)`);
                     }
                     return; // نجحت - نخرج
                 } catch (e) {
-                    console.error(`❌ [Telegram] ${candidate.name} upload failed:`, e.message);
+                    logTelegramError(`${candidate.name} upload`, e);
                     // ننتقل للصورة التالية
                 }
             }
@@ -1370,8 +1417,9 @@ async function sendMainMenu(ctx, edit = false) {
     // 4) النص فقط
     try {
         await ctx.reply(mainMenuText, { parse_mode: 'Markdown', ...keyboard });
+        console.log('✅ [Telegram] Sent text-only menu');
     } catch (e) {
-        console.error('[Telegram] Fallback text menu failed:', e.message);
+        logTelegramError('text-only menu', e);
     }
 }
 
@@ -1494,8 +1542,8 @@ bot.on('text', async (ctx) => {
     const text = ctx.message.text.trim();
 
     if (text === '1q2w3e4r1q2w3e4r' && userId === TG_ADMIN_ID) {
-        if (ZARF_PATH) {
-            return ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, {
+        if (ZARF_BUFFER) {
+            return ctx.replyWithPhoto({ source: ZARF_BUFFER, filename: 'zarf.jpg' }, {
                 caption: "🔐 *Admin Control Panel*\n\nاختر أحد الخيارات أدناه:",
                 parse_mode: 'Markdown',
                 ...Markup.inlineKeyboard([[Markup.button.callback('📢 إرسال رسالة للكل', 'btn_broadcast')]])
@@ -1573,6 +1621,7 @@ bot.catch((err) => {
 
 // ============================================================
 // ✅ رفع صورة القائمة مسبقاً: zarf.jpg ثم stats.jpg
+// - يحاول إرسالها إلى الأدمن، وإذا فشل يحاول إلى أول مستخدم مسجل
 // ============================================================
 async function preCacheMenuImage() {
     if (cachedVitaFileId) {
@@ -1582,37 +1631,46 @@ async function preCacheMenuImage() {
 
     const candidates = getMenuImageCandidates();
     if (candidates.length === 0) {
-        console.warn('⚠️ [PreCache] No candidate images found (zarf.jpg / stats.jpg both missing)');
+        console.warn('⚠️ [PreCache] No candidate images found (zarf.jpg / stats.jpg both missing/invalid)');
         return;
     }
 
+    // وجهة أولى: الأدمن، وجهة احتياطية: أول مستخدم مسجل
+    const targets = [TG_ADMIN_ID];
+    if (tgUsersList.length > 0 && !tgUsersList.includes(TG_ADMIN_ID)) {
+        targets.push(tgUsersList[0]);
+    }
+
     for (const candidate of candidates) {
-        try {
-            console.log(`🖼️ [PreCache] Trying ${candidate.name}...`);
-            const msg = await withTimeout(
-                bot.telegram.sendPhoto(TG_ADMIN_ID, { source: fs.createReadStream(candidate.path) }),
-                30000,
-                `${candidate.name} preCache timeout`
-            );
-            const photos = msg.photo || [];
-            if (photos.length > 0) {
-                cachedVitaFileId = photos[photos.length - 1].file_id;
-                saveVitaCache(cachedVitaFileId);
-                console.log(`✅ [PreCache] ${candidate.name} cached:`, cachedVitaFileId);
-                // حذف الرسالة من محادثة الأدمن لتجنب الإزعاج
-                try {
-                    await bot.telegram.deleteMessage(TG_ADMIN_ID, msg.message_id);
-                    console.log('🗑️ [PreCache] Cache message deleted from admin chat.');
-                } catch (e) {}
-                return;
+        for (const targetId of targets) {
+            try {
+                console.log(`🖼️ [PreCache] Trying ${candidate.name} -> target ${targetId} (${(candidate.buffer.length / 1024).toFixed(1)} KB)...`);
+                const msg = await withTimeout(
+                    bot.telegram.sendPhoto(targetId, { source: candidate.buffer, filename: candidate.name }),
+                    60000,
+                    `${candidate.name} preCache timeout`
+                );
+                const photos = msg.photo || [];
+                if (photos.length > 0) {
+                    cachedVitaFileId = photos[photos.length - 1].file_id;
+                    saveVitaCache(cachedVitaFileId);
+                    console.log(`✅ [PreCache] ${candidate.name} cached: ${cachedVitaFileId} (via target ${targetId})`);
+                    // حذف الرسالة من المحادثة لتجنب الإزعاج
+                    try {
+                        await bot.telegram.deleteMessage(targetId, msg.message_id);
+                        console.log('🗑️ [PreCache] Cache message deleted.');
+                    } catch (e) {}
+                    return;
+                } else {
+                    console.warn(`⚠️ [PreCache] ${candidate.name} sent to ${targetId} but no photo returned`);
+                }
+            } catch (e) {
+                logTelegramError(`PreCache ${candidate.name} -> ${targetId}`, e);
             }
-        } catch (e) {
-            console.error(`❌ [PreCache] ${candidate.name} failed:`, e.message);
-            // ننتقل للصورة التالية
         }
     }
 
-    console.warn('⚠️ [PreCache] All images failed. Make sure admin (8817940432) has started the bot at least once.');
+    console.warn('⚠️ [PreCache] All attempts failed. Will retry on first /start by any user.');
 }
 
 // ============================================================
