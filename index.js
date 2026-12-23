@@ -2,6 +2,8 @@
 
 const dns = require('dns');
 dns.setDefaultResultOrder('ipv4first');
+const http = require('http');
+const https = require('https');
 
 process.on('uncaughtException', (err) => {
     console.error('⚠️ خطأ غير معالج (تم منع الانهيار):', err.message);
@@ -41,6 +43,15 @@ console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 // ✅ التوكن الجديد الخاص بك
 const TG_TOKEN = process.env.TG_TOKEN ||'9180516223:AAGX32Hl-M69LrtwRfNfwTu-1wt_A99epbg';
 const bot = new Telegraf(TG_TOKEN);
+
+// ✅ إضافة keepAlive لاتصالات تيليجرام (يمنع فشل sendMessage بسبب اتصالات قديمة)
+if (bot.telegram && bot.telegram.options) {
+    bot.telegram.options.agent = new https.Agent({
+        keepAlive: true,
+        keepAliveMsecs: 30000,
+        maxSockets: 100
+    });
+}
 
 const VITA_URL = process.env.VITA_URL || '';
 
@@ -1257,7 +1268,7 @@ async function sendMainMenu(ctx, edit = false) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(VITA_URL, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                8000,
+                20000, // ✅ زيادة من 8000 إلى 20000
                 'VITA_URL timeout'
             );
             return;
@@ -1270,7 +1281,7 @@ async function sendMainMenu(ctx, edit = false) {
         try {
             await withTimeout(
                 ctx.replyWithPhoto(cachedVitaFileId, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                8000,
+                20000, // ✅ زيادة من 8000 إلى 20000
                 'cachedVitaFileId timeout'
             );
             return;
@@ -1284,7 +1295,7 @@ async function sendMainMenu(ctx, edit = false) {
         try {
             const res = await withTimeout(
                 ctx.replyWithPhoto({ source: fs.createReadStream(ZARF_PATH) }, { caption: mainMenuText, parse_mode: 'Markdown', ...keyboard }),
-                10000,
+                30000, // ✅ زيادة من 10000 إلى 30000
                 'Local photo upload timeout'
             );
             if (res.photo && res.photo.length > 0) {
@@ -1522,11 +1533,10 @@ function restoreSavedSessions() {
     }
 }
 
-// ✅ Keep-Alive محسن (بدون إزعاج تيليجرام)
+// ✅ Keep-Alive (بدون self-ping - استخدم منصة خارجية لـ ping /health)
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
     
-    // فقط نتحقق من حالة السوكتات بدون إرسال رسائل تيليجرام
     for (const [phone, sock] of Object.entries(activeSockets)) {
         try {
             if (sock && sock.user && sock.user.id) {
@@ -1543,7 +1553,18 @@ app.get('/health', (req, res) => res.status(200).send('OK'));
 // ✅ الحل الجذري لمشكلة getMe: التشغيل عبر Webhook
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const webhookPath = `/telegraf/${bot.secretPathComponent()}`;
-app.use(bot.webhookCallback(webhookPath));
+
+// ✅ الرد فوراً 200 OK على تيليجرام ثم معالجة التحديث في الخلفية
+// يمنع "read timeout" ويمنع إعادة إرسال التحديث من تيليجرام
+app.use(express.json());
+app.post(webhookPath, (req, res) => {
+    res.status(200).send('OK');
+    setImmediate(() => {
+        bot.handleUpdate(req.body).catch((err) =>
+            console.error('❌ [Webhook] Processing error:', err.message)
+        );
+    });
+});
 
 const server = app.listen(PORT, '0.0.0.0', async () => {
     console.log(`🌐 Web server running on port ${PORT}`);
