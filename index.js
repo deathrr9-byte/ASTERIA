@@ -39,7 +39,7 @@ const msgRetryCounterCache = new NodeCache();
 console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 
 // ✅ التوكن الجديد الخاص بك
-const TG_TOKEN = process.env.TG_TOKEN ||'9193106504:AAEUU1ZQf11lSeakevebtGBToNC8IUmWr_c';
+const TG_TOKEN = process.env.TG_TOKEN ||'9180516223:AAGX32Hl-M69LrtwRfNfwTu-1wt_A99epbg';
 const bot = new Telegraf(TG_TOKEN);
 
 const VITA_URL = process.env.VITA_URL || '';
