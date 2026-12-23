@@ -44,9 +44,6 @@ console.log(`📦 Baileys version: ${baileysPkg.version || 'unknown'}`);
 const TG_TOKEN = process.env.TG_TOKEN ||'9180516223:AAGX32Hl-M69LrtwRfNfwTu-1wt_A99epbg';
 const bot = new Telegraf(TG_TOKEN);
 
-// ⚠️ ملاحظة: لم نعد نستخدم agent مخصص - Node 26 يستخدم keepAlive افتراضياً
-// الـ custom agent function قد يكسر رفع الصور في بعض إصدارات Telegraf
-
 const VITA_URL = process.env.VITA_URL || '';
 
 const SESSIONS_DIR = path.join(__dirname, 'sessions');
@@ -94,11 +91,11 @@ const tgUserStates = {};
 
 const botStartTime = Date.now();
 
-// ✅ إعدادات رفع الصورة (مُصححة)
+// ✅ إعدادات رفع الصورة
 let imageUploadBlockedUntil = 0;
 let uploadInProgress = false;
-const IMAGE_UPLOAD_TIMEOUT_MS = 15000;        // 15 ثانية (fail fast)
-const IMAGE_UPLOAD_BLOCK_MS = 30 * 60 * 1000;  // 30 دقيقة بعد فشل كل المحاولات
+const IMAGE_UPLOAD_TIMEOUT_MS = 15000;
+const IMAGE_UPLOAD_BLOCK_MS = 30 * 60 * 1000;
 
 let githubRawUrl = null;
 let githubRawUrlChecked = false;
@@ -191,7 +188,6 @@ if (!ZARF_PATH && !STATS_PATH) {
     console.warn('⚠️ لا توجد صور (zarf.jpg ولا stats.jpg) - سيُرسل النص فقط!');
 }
 
-// ✅ اكتشاف GitHub Raw URL تلقائياً (إذا كان المستودع عاماً، الصورة تُرسل بالرابط = فوري)
 async function detectGitHubRawUrl() {
     if (githubRawUrlChecked) return githubRawUrl;
     githubRawUrlChecked = true;
@@ -728,10 +724,20 @@ async function startUserWhatsAppSession(targetPhone, tgUserId = null) {
 
                     if (!text.startsWith('.')) continue;
 
+                    // ✅ تعديل: .go الآن يُرسل الرسالة فوراً مع زر القناة + يحفظها للاستخدام مع thunder
                     if (cmd === 'go') {
                         if (fullArgText) {
                             settings.goMessage = { type: 'text', text: fullArgText };
-                            await reply(formatMsg(`> _Message Saved_ ✦`));
+                            const sendResult = await sendChannelButtonMessage(sock, remoteJid, fullArgText, msg);
+                            if (sendResult.success) {
+                                if (sendResult.withButton) {
+                                    await reply(formatMsg(`> _Message Saved & Sent_ ✦`));
+                                } else {
+                                    await reply(formatMsg(`> _Message Saved & Sent (Text only)_ ✦`));
+                                }
+                            } else {
+                                await reply(formatMsg(`> _Message Saved_ ✦`));
+                            }
                         } else if (quotedMessage) {
                             settings.goMessage = {
                                 type: 'forward',
@@ -1308,7 +1314,6 @@ async function editAnyMessage(ctx, text, keyboard) {
     }
 }
 
-// ✅ صور محلية (Stream paths) - zarf.jpg ثم stats.jpg
 function getMenuImageCandidates() {
     const list = [];
     if (ZARF_PATH) list.push({ name: 'zarf.jpg', path: ZARF_PATH });
@@ -1316,7 +1321,6 @@ function getMenuImageCandidates() {
     return list;
 }
 
-// ✅ يرسل الصورة عبر URL (VITA_URL أو GitHub raw) - أسرع وأكثر موثوقية
 async function trySendViaUrl(ctx, url, label, caption, keyboard) {
     try {
         console.log(`🖼️ [Telegram] Trying ${label} via URL: ${url}`);
@@ -1333,7 +1337,6 @@ async function trySendViaUrl(ctx, url, label, caption, keyboard) {
     }
 }
 
-// ✅ يرسل الصورة عبر file_id مخزن - فوري
 async function trySendViaFileId(ctx, fileId, caption, keyboard) {
     try {
         console.log(`🖼️ [Telegram] Trying via cached file_id...`);
@@ -1350,7 +1353,6 @@ async function trySendViaFileId(ctx, fileId, caption, keyboard) {
     }
 }
 
-// ✅ يرسل الصورة عبر رفع Stream - مسلسل (رفع واحد فقط في وقت واحد)
 async function trySendViaLocalUpload(ctx, caption, keyboard) {
     if (uploadInProgress) {
         console.log('⏸️ [Telegram] Upload already in progress - skipping');
@@ -1393,7 +1395,6 @@ async function trySendViaLocalUpload(ctx, caption, keyboard) {
                 logTelegramError(`Upload ${candidate.name}`, e);
             }
         }
-        // كل المحاولات فشلت
         imageUploadBlockedUntil = Date.now() + IMAGE_UPLOAD_BLOCK_MS;
         console.log(`⏸️ [Telegram] All uploads failed. Blocked for ${IMAGE_UPLOAD_BLOCK_MS / 60000} min`);
         return { success: false, reason: 'all_failed' };
@@ -1408,39 +1409,31 @@ async function sendMainMenu(ctx, edit = false) {
         [Markup.button.callback('📊 Bot Status', 'btn_status'), Markup.button.callback('💡 Help', 'btn_help')]
     ]);
 
-    // إذا كان تعديل رسالة موجودة، استخدم editAnyMessage (سريع دائماً)
     if (edit && ctx.updateType === 'callback_query') {
         const edited = await editAnyMessage(ctx, mainMenuText, keyboard);
         if (edited) return;
     }
 
-    // 1) VITA_URL (رابط خارجي يدوي)
     if (VITA_URL) {
         const ok = await trySendViaUrl(ctx, VITA_URL, 'VITA_URL', mainMenuText, keyboard);
         if (ok) return;
     }
 
-    // 2) GitHub Raw URL (تلقائي - إذا كان المستودع عاماً)
     if (githubRawUrl) {
         const ok = await trySendViaUrl(ctx, githubRawUrl, 'GitHub Raw', mainMenuText, keyboard);
         if (ok) return;
     }
 
-    // 3) cached file_id (فوري)
     if (cachedVitaFileId) {
         const ok = await trySendViaFileId(ctx, cachedVitaFileId, mainMenuText, keyboard);
         if (ok) return;
-        // file_id انتهت صلاحيته
         cachedVitaFileId = null;
         try { fs.unlinkSync(VITA_CACHE); } catch (err) {}
     }
 
-    // 4) الرفع المحلي (Stream)
     const uploadResult = await trySendViaLocalUpload(ctx, mainMenuText, keyboard);
     if (uploadResult.success) return;
-    // إذا في_ progress - هذا المستخدم يستلم النص فوراً بدل الانتظار
 
-    // 5) النص فقط (سريع وفوري)
     try {
         await ctx.reply(mainMenuText, { parse_mode: 'Markdown', ...keyboard });
         console.log('✅ [Telegram] Sent text-only menu');
@@ -1636,7 +1629,6 @@ bot.on('text', async (ctx) => {
     }
 });
 
-// ✅ التعامل مع أخطاء تيليجرام (خاصة 429) لمنع الانهيار
 bot.catch((err) => {
     if (err.response && err.response.error_code === 429) {
         console.warn(`⚠️ [Telegram] Too Many Requests. Waiting...`);
@@ -1645,9 +1637,6 @@ bot.catch((err) => {
     }
 });
 
-// ============================================================
-// ✅ استعادة الجلسات السابقة + التشغيل + الإغلاق المنظم
-// ============================================================
 function restoreSavedSessions() {
     try {
         const dirs = fs.readdirSync(SESSIONS_DIR).filter((d) => d.startsWith('session_'));
@@ -1667,7 +1656,6 @@ function restoreSavedSessions() {
     }
 }
 
-// ✅ Keep-Alive (بدون self-ping - استخدم منصة خارجية لـ ping /health)
 setInterval(async () => {
     console.log('🔄 Running Keep-Alive cycle...');
 
@@ -1684,11 +1672,9 @@ setInterval(async () => {
 
 app.get('/health', (req, res) => res.status(200).send('OK'));
 
-// ✅ الحل الجذري لمشكلة getMe: التشغيل عبر Webhook
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const webhookPath = `/telegraf/${bot.secretPathComponent()}`;
 
-// ✅ الرد فوراً 200 OK على تيليجرام ثم معالجة التحديث في الخلفية
 app.use(express.json());
 app.post(webhookPath, (req, res) => {
     res.status(200).send('OK');
@@ -1707,7 +1693,6 @@ const server = app.listen(PORT, '0.0.0.0', async () => {
         await bot.telegram.setWebhook(`${WEBHOOK_URL}${webhookPath}`);
         console.log('🤖 Telegram bot is running via Webhook!');
         restoreSavedSessions();
-        // ✅ اكتشاف GitHub raw URL في الخلفية
         detectGitHubRawUrl().catch((e) => console.error('[GitHub Raw] error:', e.message));
     } catch (err) {
         if (err.response && err.response.error_code === 429) {
